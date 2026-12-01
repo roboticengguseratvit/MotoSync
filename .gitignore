@@ -1,0 +1,19 @@
+# Gradle and build output
+.gradle/
+build/
+/captures
+.externalNativeBuild
+.cxx
+
+# Private files, never commit these
+local.properties
+app/src/main/java/com/example/motosync/Secrets.kt
+
+# Android Studio
+*.iml
+.idea/
+.DS_Store
+
+# Signing keys
+*.jks
+*.keystore
