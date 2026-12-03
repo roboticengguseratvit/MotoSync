@@ -9,12 +9,10 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
-import java.net.URLEncoder
 import java.net.UnknownHostException
 import kotlin.math.*
 
@@ -23,7 +21,7 @@ data class Place(val name: String, val point: LatLon)
 
 data class RouteStep(
     val direction: Int,       // Protocol.DIR_* for the manoeuvre at the START of this step
-    val road: String,         // road you are on after the manoeuvre
+    val road: String,         // road or landmark you are on after the manoeuvre
     val distanceM: Double,
     val durationS: Double,
     val start: LatLon,        // where the manoeuvre happens
@@ -34,7 +32,7 @@ data class Route(
     val steps: List<RouteStep>,
     val distanceM: Double,
     val durationS: Double,
-    val source: String = "OSRM"     // which service made this route
+    val source: String = "Google"     // which service made this route
 )
 
 data class NavState(
@@ -47,25 +45,7 @@ data class NavState(
     val offRoute: Boolean
 )
 
-// ---------------- Internet helpers ----------------
-
-private fun httpGet(url: String): String {
-    val conn = URL(url).openConnection() as HttpURLConnection
-    conn.setRequestProperty("User-Agent", "MotoSyncStudentProject/1.0 (Android student project)")
-    conn.setRequestProperty("Accept-Language", "en")
-    conn.connectTimeout = 10000
-    conn.readTimeout = 15000
-    try {
-        if (conn.responseCode != 200) throw Exception("server replied ${conn.responseCode}")
-        return conn.inputStream.bufferedReader().use { it.readText() }
-    } catch (e: UnknownHostException) {
-        throw Exception("no internet connection")
-    } catch (e: SocketTimeoutException) {
-        throw Exception("server too slow, try again")
-    } finally {
-        conn.disconnect()
-    }
-}
+// ---------------- Internet helper ----------------
 
 private fun httpPost(url: String, body: String, headers: Map<String, String>): String {
     val conn = URL(url).openConnection() as HttpURLConnection
@@ -95,55 +75,59 @@ private fun httpPost(url: String, body: String, headers: Map<String, String>): S
     }
 }
 
-// ---------------- Destination search (two free servers) ----------------
+private fun requireKey(): String {
+    val key = Secrets.ROUTES_API_KEY
+    if (key.isBlank() || key.startsWith("PASTE")) {
+        throw Exception("Google key not set. Add your key to Secrets.kt")
+    }
+    return key
+}
+
+// ---------------- Place search: Google Places API (New) ----------------
 
 object Geo {
-    fun search(query: String): List<Place> {
-        val errors = mutableListOf<String>()
+    private const val ENDPOINT = "https://places.googleapis.com/v1/places:searchText"
+    private const val FIELDS = "places.displayName,places.formattedAddress,places.location"
 
-        try {
-            val r = nominatim(query)
-            if (r.isNotEmpty()) return r
-        } catch (e: Exception) {
-            errors.add("Nominatim: ${e.message}")
-        }
+    // near = the phone's location, so nearby places are listed first
+    fun search(query: String, near: LatLon? = null): List<Place> {
+        val key = requireKey()
 
-        try {
-            val r = photon(query)
-            if (r.isNotEmpty()) return r
-        } catch (e: Exception) {
-            errors.add("Photon: ${e.message}")
-        }
-
-        if (errors.size >= 2) throw Exception(errors.joinToString(" | "))
-        return emptyList()
-    }
-
-    private fun nominatim(query: String): List<Place> {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val arr = JSONArray(httpGet("https://nominatim.openstreetmap.org/search?q=$q&format=json&limit=5"))
-        return (0 until arr.length()).map {
-            val o = arr.getJSONObject(it)
-            Place(
-                o.getString("display_name"),
-                LatLon(o.getString("lat").toDouble(), o.getString("lon").toDouble())
+        val body = JSONObject()
+            .put("textQuery", query)
+            .put("pageSize", 10)
+            .put("languageCode", "en")
+        if (near != null) {
+            body.put(
+                "locationBias",
+                JSONObject().put(
+                    "circle",
+                    JSONObject()
+                        .put(
+                            "center",
+                            JSONObject().put("latitude", near.lat).put("longitude", near.lon)
+                        )
+                        .put("radius", 50000.0)
+                )
             )
         }
-    }
 
-    private fun photon(query: String): List<Place> {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val root = JSONObject(httpGet("https://photon.komoot.io/api/?q=$q&limit=5&lang=en"))
-        val feats = root.getJSONArray("features")
-        return (0 until feats.length()).map {
-            val f = feats.getJSONObject(it)
-            val c = f.getJSONObject("geometry").getJSONArray("coordinates")
-            val p = f.getJSONObject("properties")
-            val name = listOf("name", "street", "district", "city", "state")
-                .mapNotNull { key -> p.optString(key, "").ifBlank { null } }
-                .distinct()
-                .joinToString(", ")
-            Place(name.ifBlank { "Unnamed place" }, LatLon(c.getDouble(1), c.getDouble(0)))
+        val text = httpPost(
+            ENDPOINT, body.toString(),
+            mapOf("X-Goog-Api-Key" to key, "X-Goog-FieldMask" to FIELDS)
+        )
+
+        val arr = JSONObject(text).optJSONArray("places") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val p = arr.getJSONObject(i)
+            val loc = p.optJSONObject("location") ?: return@mapNotNull null
+            val name = p.optJSONObject("displayName")?.optString("text", "") ?: ""
+            val address = p.optString("formattedAddress", "")
+            val label = listOf(name, address).filter { it.isNotBlank() }.joinToString(", ")
+            Place(
+                label.ifBlank { "Unnamed place" },
+                LatLon(loc.getDouble("latitude"), loc.getDouble("longitude"))
+            )
         }
     }
 }
@@ -236,22 +220,46 @@ object GoogleRoutes {
     }
 
     // TURN_LEFT, TURN_SLIGHT_LEFT, UTURN_RIGHT, ROUNDABOUT_LEFT ... to our direction codes
-    private fun directionFor(maneuver: String): Int = when {
-        maneuver.startsWith("UTURN") -> Protocol.DIR_UTURN
-        maneuver.contains("LEFT") -> Protocol.DIR_LEFT
-        maneuver.contains("RIGHT") -> Protocol.DIR_RIGHT
-        else -> Protocol.DIR_STRAIGHT
+    private fun directionFor(maneuver: String): Int {
+        val m = maneuver.uppercase()
+        return when {
+            m.contains("UTURN") -> Protocol.DIR_UTURN
+            m.contains("LEFT") -> Protocol.DIR_LEFT
+            m.contains("RIGHT") -> Protocol.DIR_RIGHT
+            else -> Protocol.DIR_STRAIGHT
+        }
     }
 
-    // "Turn left onto MG Road" -> "MG Road"
+    // Turns Google's sentence into a short road or landmark name for the banner and the cluster
     private fun roadFrom(instructions: String): String {
-        val line = instructions.lineSequence().firstOrNull()?.trim() ?: return ""
+        var line = instructions.lineSequence().firstOrNull()?.trim() ?: return ""
+
+        // Remove side hints such as "(on the right)"
+        line = line.replace(Regex("""\s*\([^)]*\)"""), "").trim()
+
+        // "Turn left onto MG Road" -> "MG Road"
         for (marker in listOf(" onto ", " toward ", " towards ", " on ")) {
             val i = line.lastIndexOf(marker)
-            if (i >= 0) return line.substring(i + marker.length).trim()
+            if (i >= 0) return cleanName(line.substring(i + marker.length))
         }
-        return line
+
+        // "Turn right after SBM Toilet" -> "after SBM Toilet"
+        line = line.replace(
+            Regex(
+                """^(?:slight |sharp )?(?:turn |bear |keep |take a |make a )?(?:slight |sharp )?(?:left|right)\s*""",
+                RegexOption.IGNORE_CASE
+            ),
+            ""
+        ).trim()
+
+        // Generic steps with no name ("Continue straight", "Make a U-turn") show nothing
+        val generic = listOf("continue", "head", "merge", "keep", "go ", "take", "make", "enter", "exit")
+        if (generic.any { line.startsWith(it, ignoreCase = true) }) return ""
+
+        return cleanName(line)
     }
+
+    private fun cleanName(s: String): String = s.trim().trimEnd('.', ',')
 
     // Standard Google encoded polyline
     private fun decodePolyline(encoded: String): List<LatLon> {
@@ -285,62 +293,10 @@ object GoogleRoutes {
     }
 }
 
-// ---------------- Route steps: OSRM (free backup) ----------------
-
-object Osrm {
-    fun route(from: LatLon, to: LatLon): Route {
-        val url = "https://router.project-osrm.org/route/v1/driving/" +
-                "${from.lon},${from.lat};${to.lon},${to.lat}" +
-                "?steps=true&geometries=geojson&overview=false"
-        val root = JSONObject(httpGet(url))
-        if (root.getString("code") != "Ok") throw Exception("no route found (${root.getString("code")})")
-        val r = root.getJSONArray("routes").getJSONObject(0)
-        val stepsJson = r.getJSONArray("legs").getJSONObject(0).getJSONArray("steps")
-        val steps = (0 until stepsJson.length()).map { parseStep(stepsJson.getJSONObject(it)) }
-        return Route(steps, r.getDouble("distance"), r.getDouble("duration"), "OSRM")
-    }
-
-    private fun parseStep(s: JSONObject): RouteStep {
-        val m = s.getJSONObject("maneuver")
-        val loc = m.getJSONArray("location")
-        val coords = s.getJSONObject("geometry").getJSONArray("coordinates")
-        val path = (0 until coords.length()).map {
-            val c = coords.getJSONArray(it)
-            LatLon(c.getDouble(1), c.getDouble(0))
-        }
-        return RouteStep(
-            direction = directionFor(m.getString("type"), m.optString("modifier", "")),
-            road = s.optString("name", ""),
-            distanceM = s.getDouble("distance"),
-            durationS = s.getDouble("duration"),
-            start = LatLon(loc.getDouble(1), loc.getDouble(0)),
-            path = path
-        )
-    }
-
-    private fun directionFor(type: String, modifier: String): Int = when {
-        type == "arrive" -> Protocol.DIR_ARRIVED
-        modifier.contains("uturn") -> Protocol.DIR_UTURN
-        modifier.contains("left") -> Protocol.DIR_LEFT
-        modifier.contains("right") -> Protocol.DIR_RIGHT
-        else -> Protocol.DIR_STRAIGHT
-    }
-}
-
-// ---------------- Picks Google if a key is set, otherwise OSRM ----------------
+// ---------------- Routing: Google only ----------------
 
 object Routing {
-    fun route(from: LatLon, to: LatLon): Route {
-        val key = Secrets.ROUTES_API_KEY
-        if (key.isBlank() || key.startsWith("PASTE")) {
-            return Osrm.route(from, to).copy(source = "OSRM, no Google key set")
-        }
-        return try {
-            GoogleRoutes.route(from, to, key)
-        } catch (e: Exception) {
-            Osrm.route(from, to).copy(source = "OSRM, Google failed: ${e.message}")
-        }
-    }
+    fun route(from: LatLon, to: LatLon): Route = GoogleRoutes.route(from, to, requireKey())
 }
 
 // ---------------- Built-in test route (works with no internet) ----------------
@@ -474,7 +430,7 @@ fun resample(route: Route, spacingM: Double = 10.0): List<LatLon> {
     return out
 }
 
-// ---------------- Phone GPS ----------------
+// ---------------- Phone GPS (used for live navigation) ----------------
 
 class GpsSource(private val context: Context) {
     private val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -498,6 +454,8 @@ class GpsSource(private val context: Context) {
         if (!hasPermission() || listener != null) return
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {
+                // Ignore very rough fixes so the arrow does not jump around
+                if (location.hasAccuracy() && location.accuracy > 60f) return
                 onFix(LatLon(location.latitude, location.longitude))
             }
         }

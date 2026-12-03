@@ -59,6 +59,7 @@ dependencies {
 
     // ADDED: Google Maps for Jetpack Compose
     implementation("com.google.maps.android:maps-compose:6.12.0")
+    implementation("androidx.compose.material:material-icons-extended")
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

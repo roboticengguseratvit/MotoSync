@@ -1,6 +1,5 @@
 package com.example.motosync
 
-import android.Manifest
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,10 +10,24 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,10 +58,54 @@ fun arrowFor(direction: Int): String = when (direction) {
     else -> "⬆"
 }
 
+fun maneuverLabelFor(direction: Int): String = when (direction) {
+    Protocol.DIR_LEFT -> "Turn Left"
+    Protocol.DIR_RIGHT -> "Turn Right"
+    Protocol.DIR_UTURN -> "Make U-Turn"
+    Protocol.DIR_ARRIVED -> "Arrived"
+    else -> "Continue Straight"
+}
+
+@Composable
+fun CardHeader(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(bottom = 4.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    }
+}
+
+// One line that shows what the GPS is doing (updates every second)
+@Composable
+fun GpsStatusLine(gps: LocationTracker, granted: Boolean) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val text = when {
+        !granted -> "GPS: location permission not allowed"
+        !gps.servicesOn() -> "GPS: Location is switched off on the phone"
+        gps.lastFixTimeMs == 0L -> "GPS: no fix yet (go near a window or outside)"
+        else -> {
+            val age = ((now - gps.lastFixTimeMs) / 1000).coerceAtLeast(0)
+            "GPS: ${(gps.lastAccuracyM ?: 0f).toInt()} m accuracy, $age s ago (${gps.lastProvider})"
+        }
+    }
+    Text(text)
+}
+
 @Composable
 fun DashboardScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
 
     val fake = remember { FakeClusterLink() }
     val ble = remember { BleClusterLink(context.applicationContext) }
@@ -56,7 +113,12 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     fun cl(): ClusterLink = if (useReal) ble else fake
     val link = cl()
 
-    val gps = remember { GpsSource(context) }
+    val gps = remember { LocationTracker(context) }
+
+    // The phone's own location
+    var locationGranted by remember { mutableStateOf(gps.hasPermission()) }
+    var myPos by remember { mutableStateOf<LatLon?>(gps.lastKnown()) }
+    var useMyLocation by remember { mutableStateOf(true) }
 
     var startQuery by remember { mutableStateOf("") }
     var destQuery by remember { mutableStateOf("") }
@@ -70,16 +132,40 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     var position by remember { mutableStateOf<LatLon?>(null) }
     var status by remember { mutableStateOf("Tap 'Offline test' to check the app, or search for a destination") }
     var simulating by remember { mutableStateOf(false) }
-    var liveGps by remember { mutableStateOf(false) }   // true only when riding from "my location"
+    var liveGps by remember { mutableStateOf(false) }   // true during live navigation from my location
     var simSpeed by remember { mutableStateOf(1f) }
     var rerouting by remember { mutableStateOf(false) }
     var lastStreet by remember { mutableStateOf("") }
+    var mapTouched by remember { mutableStateOf(false) }   // true while a finger is on the map
+
+    // Ride tracking
+    val recorder = remember { RideRecorder() }
+    val rides = remember { mutableStateListOf<RideSummary>() }
+    var lastRide by remember { mutableStateOf<RideSummary?>(null) }
+    var freeRide by remember { mutableStateOf(false) }     // recording without a route
 
     var buzzStrength by remember { mutableStateOf(50f) }
     var fuelSlider by remember { mutableStateOf(65f) }
     var batterySlider by remember { mutableStateOf(12.6f) }
 
+    // Keep the screen on while navigating or recording
+    SideEffect { view.keepScreenOn = liveGps || simulating || recorder.active }
+
+    // Ends the ride, saves it, and shows the summary at the top of the page
+    fun finishRide() {
+        val ride = recorder.finish() ?: return
+        freeRide = false
+        if (ride.distanceM < 20.0) {
+            status = "Ride was too short to save (under 20 m)"
+            return
+        }
+        rides.add(ride)
+        lastRide = ride
+        scope.launch { scrollState.animateScrollTo(0) }
+    }
+
     fun stopNavigation(message: String) {
+        if (recorder.active) finishRide()
         simulating = false
         liveGps = false
         tracker = null
@@ -92,9 +178,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 
     // Called for every new position (real GPS or simulated)
-    fun onPosition(pos: LatLon) {
+    fun onPosition(pos: LatLon, accuracy: Float = 5f) {
         val t = tracker ?: return
         position = pos
+        recorder.add(pos, accuracy)
         val s = t.update(pos)
         nav = s
         cl().sendNavigation(s.direction, s.distanceToTurnM)
@@ -109,6 +196,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             liveGps = false
             tracker = null
             status = "You have arrived"
+            if (recorder.active) finishRide()
         } else if (s.offRoute && !rerouting) {
             val dest = selected ?: return
             rerouting = true
@@ -128,15 +216,56 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    // Listens to the phone's GPS (keeps myPos fresh, drives live navigation and free rides)
+    fun startGps() {
+        gps.start { pos, accuracy ->
+            myPos = pos
+            if (accuracy <= 100f) {
+                if (freeRide) recorder.add(pos, accuracy)
+                else if (!simulating && liveGps) onPosition(pos, accuracy)
+            }
+        }
+    }
+
+    // Location permission (precise and approximate)
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val ok = result.values.any { it }
+        locationGranted = ok
+        if (ok) {
+            if (myPos == null) myPos = gps.lastKnown()
+            startGps()
+            status = "Location allowed. Tap the button again."
+        } else {
+            status = "Location permission denied. Allow it in Settings, or switch off 'Use my current location'."
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (gps.hasPermission()) {
+            locationGranted = true
+            startGps()
+        } else {
+            permLauncher.launch(locationPermissions)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            view.keepScreenOn = false
+            gps.stop()
+            ble.disconnect()
+        }
+    }
+
     fun searchStart() {
         if (startQuery.isBlank()) {
-            status = "Type a start place first, or leave it empty to use your location"
+            status = "Type a start place first"
             return
         }
         scope.launch {
             status = "Searching start..."
             try {
-                val found = withContext(Dispatchers.IO) { Geo.search(startQuery) }
+                val found = withContext(Dispatchers.IO) { Geo.search(startQuery, myPos) }
                 startResults = found
                 status = if (found.isEmpty()) "Start not found. Try adding the city name."
                 else "Tap a start result to choose it"
@@ -154,10 +283,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         scope.launch {
             status = "Searching destination..."
             try {
-                val found = withContext(Dispatchers.IO) { Geo.search(destQuery) }
+                val found = withContext(Dispatchers.IO) { Geo.search(destQuery, myPos) }
                 destResults = found
                 status = if (found.isEmpty()) "Nothing found. Try adding the city name."
-                else "Tap a destination result to choose it"
+                else "Found ${found.size} places. Tap one to choose it"
             } catch (e: Exception) {
                 status = "Search failed: ${e.message}"
             }
@@ -169,30 +298,55 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             status = "Choose a destination first (Search, then tap a result)"
             return
         }
+        if (useMyLocation && !gps.hasPermission()) {
+            status = "Allow location when asked, then tap Start again"
+            permLauncher.launch(locationPermissions)
+            return
+        }
         scope.launch {
             try {
                 status = "Finding route..."
-                val chosenStart = selectedStart
-                val useMyLocation = chosenStart == null && startQuery.isBlank()
-                val from = withContext(Dispatchers.IO) {
-                    when {
-                        chosenStart != null -> chosenStart.point
-                        useMyLocation ->
-                            gps.lastKnown() ?: throw Exception("no GPS fix yet. Type a start place instead")
-                        else ->
-                            Geo.search(startQuery).firstOrNull()?.point
-                                ?: throw Exception("start place not found, add the city name")
+                val fromMyLocation = useMyLocation
+                val from: LatLon = if (fromMyLocation) {
+                    if (!gps.servicesOn()) {
+                        throw Exception("Location is switched off on the phone. Turn it on and try again")
+                    }
+                    if (!gps.isRunning()) startGps()
+                    status = "Getting your location..."
+                    var p = myPos ?: gps.lastKnown()
+                    var waited = 0
+                    while (p == null && waited < 15000) {
+                        delay(500)
+                        waited += 500
+                        p = myPos ?: gps.lastKnown()
+                    }
+                    p ?: throw Exception(
+                        "no GPS fix yet. Go near a window or outside, check the GPS line, or switch off 'Use my current location'"
+                    )
+                } else {
+                    val chosen = selectedStart
+                    withContext(Dispatchers.IO) {
+                        chosen?.point
+                            ?: Geo.search(startQuery, myPos).firstOrNull()?.point
+                            ?: throw Exception("start place not found, add the city name")
                     }
                 }
+                status = "Finding route..."
                 val r = withContext(Dispatchers.IO) { Routing.route(from, dest.point) }
+
+                if (recorder.active) finishRide()
                 route = r
                 tracker = RouteTracker(r)
                 lastStreet = ""
                 simulating = false
-                liveGps = useMyLocation
+                liveGps = fromMyLocation
                 val km = "%.1f".format(r.distanceM / 1000.0)
-                status = if (useMyLocation) "Route ready (${r.source}): $km km. Ride, or press Simulate drive."
-                else "Route ready (${r.source}): $km km. Press Simulate drive."
+                if (fromMyLocation) {
+                    recorder.start("Live")
+                    status = "Live navigation on (${r.source}): $km km. Recording your ride."
+                } else {
+                    status = "Route ready (${r.source}): $km km. Press Simulate drive."
+                }
                 onPosition(from)
             } catch (e: Exception) {
                 status = "Could not start: ${e.message}"
@@ -202,6 +356,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 
     // Works with no internet: checks that the app logic is fine
     fun startOfflineTest() {
+        if (recorder.active) finishRide()
         val r = demoRoute()
         route = r
         tracker = RouteTracker(r)
@@ -213,24 +368,38 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         onPosition(r.steps.first().start)
     }
 
-    // Phone GPS: ask permission once, then listen
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) gps.start { pos -> if (!simulating && liveGps) onPosition(pos) }
-    }
-    LaunchedEffect(Unit) {
-        if (gps.hasPermission()) {
-            gps.start { pos -> if (!simulating && liveGps) onPosition(pos) }
-        } else {
-            permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    // Simulated drive: records a ride too
+    fun startSimulation() {
+        if (route == null) {
+            status = "Press Start (or Offline test) first"
+            return
         }
+        if (recorder.active) finishRide()
+        recorder.start("Simulated")
+        simulating = true
+        status = "Simulated drive running. Recording your ride."
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            gps.stop()
-            ble.disconnect()
+
+    // A ride with no route, using the phone's GPS (like Strava)
+    fun startFreeRide() {
+        if (tracker != null) {
+            status = "Stop navigation first, or just use Start live navigation"
+            return
         }
+        if (!gps.hasPermission()) {
+            status = "Allow location when asked, then tap the button again"
+            permLauncher.launch(locationPermissions)
+            return
+        }
+        if (!gps.servicesOn()) {
+            status = "Location is switched off on the phone. Turn it on and try again"
+            return
+        }
+        if (recorder.active) finishRide()
+        if (!gps.isRunning()) startGps()
+        recorder.start("Standalone Tracker")
+        freeRide = true
+        status = "Standalone GPS tracking started! Your path is being recorded."
     }
 
     // Bluetooth permission (nearby devices), then connect
@@ -265,10 +434,19 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState, enabled = !mapTouched),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("MotoSync", style = MaterialTheme.typography.headlineMedium)
+
+        // Summary of the ride that just finished
+        lastRide?.let { ride ->
+            val previous = if (rides.size >= 2) rides[rides.size - 2] else null
+            RideSummaryCard(ride, previous, onDismiss = { lastRide = null })
+        }
+
+        // Live numbers while a ride is being recorded
+        if (recorder.active) RecordingCard(recorder)
 
         // Turn banner (big and easy to read)
         nav?.let { n ->
@@ -285,6 +463,25 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 ) {
                     Text(arrowFor(n.direction), fontSize = 72.sp)
                     Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                if (simulating) "SIMULATED DRIVE"
+                                else if (liveGps) "LIVE NAVIGATION"
+                                else "ROUTE PREVIEW",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text("•", fontSize = 11.sp)
+                            Text(
+                                maneuverLabelFor(n.direction),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         if (n.arrived) {
                             Text("Arrived", fontSize = 32.sp, fontWeight = FontWeight.Bold)
                         } else {
@@ -310,6 +507,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 route = route,
                 current = position,
                 follow = simulating || liveGps,
+                showYouMarker = simulating,
+                myLocation = myPos,
+                locationGranted = locationGranted,
+                onTouching = { mapTouched = it },
                 modifier = Modifier.fillMaxWidth().height(300.dp)
             )
         }
@@ -317,6 +518,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         // Connection
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
+                CardHeader(Icons.Default.Bluetooth, "Cluster Connection")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(
                         checked = useReal,
@@ -338,102 +540,267 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         }
 
         // Route planner
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Route", style = MaterialTheme.typography.titleMedium)
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CardHeader(Icons.Default.Navigation, "Route Planner")
 
                 // ----- Start -----
-                OutlinedTextField(
-                    value = startQuery,
-                    onValueChange = {
-                        startQuery = it
-                        selectedStart = null     // typing again clears the earlier choice
-                    },
-                    label = { Text("Start (empty = my location)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(onClick = { searchStart() }) { Text("Search start") }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.MyLocation, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = useMyLocation,
+                                onCheckedChange = { on ->
+                                    useMyLocation = on
+                                    if (on && !gps.hasPermission()) {
+                                        permLauncher.launch(locationPermissions)
+                                    }
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Use my current location", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        }
 
-                startResults.forEach { place ->
-                    Text(
-                        place.name,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selectedStart = place
-                                startResults = emptyList()
-                                status = "Start chosen"
+                        if (useMyLocation) {
+                            Text(
+                                if (!locationGranted) "Start: allow location to use it"
+                                else if (myPos != null) "Start: My current location (Live GPS)"
+                                else "Start: Waiting for GPS fix...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            GpsStatusLine(gps, locationGranted)
+                            OutlinedButton(
+                                onClick = {
+                                    gps.stop()
+                                    startGps()
+                                    status = "Refreshing GPS..."
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Refresh GPS")
                             }
-                            .padding(vertical = 8.dp)
-                    )
-                }
+                        } else {
+                            OutlinedTextField(
+                                value = startQuery,
+                                onValueChange = {
+                                    startQuery = it
+                                    selectedStart = null
+                                },
+                                label = { Text("Start place / Address") },
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { searchStart() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Search Start")
+                            }
 
-                selectedStart?.let { s ->
-                    Text("From: ${s.name}")
-                    OutlinedButton(onClick = {
-                        selectedStart = null
-                        startQuery = ""
-                        status = "Using my location as the start"
-                    }) { Text("Use my location") }
-                }
+                            startResults.forEach { place ->
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedStart = place
+                                            startResults = emptyList()
+                                            status = "Start chosen"
+                                        },
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Text(
+                                        place.name,
+                                        modifier = Modifier.padding(12.dp),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
 
-                HorizontalDivider()
+                            selectedStart?.let { s ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Text(
+                                        "From: ${s.name}",
+                                        modifier = Modifier.padding(8.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // ----- Destination -----
-                OutlinedTextField(
-                    value = destQuery,
-                    onValueChange = { destQuery = it },
-                    label = { Text("Destination") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(onClick = { searchDestination() }) { Text("Search destination") }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Place, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Destination", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        }
 
-                destResults.forEach { place ->
-                    Text(
-                        place.name,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selected = place
-                                destResults = emptyList()
-                                status = "Destination chosen"
+                        OutlinedTextField(
+                            value = destQuery,
+                            onValueChange = { destQuery = it },
+                            label = { Text("Search destination...") },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { searchDestination() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Search Destination")
+                        }
+
+                        destResults.forEach { place ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selected = place
+                                        destResults = emptyList()
+                                        status = "Destination chosen"
+                                    },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Text(
+                                    place.name,
+                                    modifier = Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
                             }
-                            .padding(vertical = 8.dp)
-                    )
-                }
+                        }
 
-                selected?.let { Text("To: ${it.name}") }
+                        selected?.let { dest ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Text(
+                                    "To: ${dest.name}",
+                                    modifier = Modifier.padding(8.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
 
                 HorizontalDivider()
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { startNavigation() }) { Text("Start") }
-                    Button(onClick = { stopNavigation("Navigation stopped") }) { Text("Stop") }
+                // Action Buttons
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { startNavigation() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (useMyLocation) "Start Nav" else "Start Route")
+                    }
+                    OutlinedButton(
+                        onClick = { stopNavigation("Navigation stopped") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop")
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        if (route != null) simulating = true
-                        else status = "Press Start (or Offline test) first"
-                    }) { Text("Simulate drive") }
-                    OutlinedButton(onClick = { startOfflineTest() }) { Text("Offline test") }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { startSimulation() },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
+                    ) {
+                        Text("Simulate Drive")
+                    }
+                    OutlinedButton(
+                        onClick = { startOfflineTest() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Offline Test")
+                    }
                 }
-                Text("Simulation speed: x${simSpeed.toInt()}")
-                Slider(
-                    value = simSpeed,
-                    onValueChange = { simSpeed = it },
-                    valueRange = 1f..5f,
-                    steps = 3
-                )
-                Text(status)
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Simulation speed: x${simSpeed.toInt()}  (about ${(36 * simSpeed).toInt()} km/h)", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = simSpeed,
+                        onValueChange = { simSpeed = it },
+                        valueRange = 1f..5f,
+                        steps = 3
+                    )
+                }
+
+                if (status.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            status,
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             }
         }
+
+        // Standalone GPS Path Tracker (No route needed)
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CardHeader(Icons.Default.Timeline, "Standalone GPS Path Tracker")
+                Text("Track your path, distance, and speed instantly using GPS without entering any route or destination.")
+                Button(
+                    onClick = {
+                        if (freeRide) finishRide() else startFreeRide()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (freeRide) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                ) {
+                    Text(if (freeRide) "Stop Tracking & Save" else "Start Tracking")
+                }
+            }
+        }
+
+        // Rides recorded this session
+        RideHistoryCard(rides)
 
         // Fuel (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                Text("Fuel (from cluster)", style = MaterialTheme.typography.titleMedium)
+                CardHeader(Icons.Default.LocalGasStation, "Fuel (from cluster)")
                 when {
                     !link.fuelKnown -> Text("Waiting for the cluster...")
                     link.fuelPercent == 255 -> Text("⚠ Fuel sensor problem")
@@ -465,7 +832,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         // Battery (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                Text("Battery (from cluster)", style = MaterialTheme.typography.titleMedium)
+                CardHeader(Icons.Default.BatteryChargingFull, "Battery (from cluster)")
                 if (!link.batteryKnown) {
                     Text("Waiting for the cluster...")
                 } else {
@@ -488,7 +855,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         // Buzz settings
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                Text("Handle buzz", style = MaterialTheme.typography.titleMedium)
+                CardHeader(Icons.Default.Vibration, "Handle Buzz")
                 Text("Strength: ${buzzStrength.toInt()}%")
                 Slider(
                     value = buzzStrength,
