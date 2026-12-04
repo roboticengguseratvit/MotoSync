@@ -140,7 +140,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 
     // Ride tracking
     val recorder = remember { RideRecorder() }
-    val rides = remember { mutableStateListOf<RideSummary>() }
+    val rideStore = remember { RideStore(context.applicationContext) }
+    val rides = remember { mutableStateListOf<RideSummary>().apply { addAll(loadRides(context)) } }
     var lastRide by remember { mutableStateOf<RideSummary?>(null) }
     var freeRide by remember { mutableStateOf(false) }     // recording without a route
 
@@ -161,7 +162,16 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         }
         rides.add(ride)
         lastRide = ride
+        saveRides(context, rides)
+        rideStore.add(ride.toSaved())
         scope.launch { scrollState.animateScrollTo(0) }
+    }
+
+    fun clearRideHistory() {
+        rides.clear()
+        saveRides(context, rides)
+        lastRide = null
+        status = "Ride history cleared"
     }
 
     fun stopNavigation(message: String) {
@@ -221,7 +231,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         gps.start { pos, accuracy ->
             myPos = pos
             if (accuracy <= 100f) {
-                if (freeRide) recorder.add(pos, accuracy)
+                if (freeRide) {
+                    recorder.add(pos, accuracy)
+                    position = pos
+                }
                 else if (!simulating && liveGps) onPosition(pos, accuracy)
             }
         }
@@ -506,8 +519,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             RouteMap(
                 route = route,
                 current = position,
-                follow = simulating || liveGps,
-                showYouMarker = simulating,
+                follow = freeRide || simulating || liveGps,
+                showYouMarker = freeRide || simulating || liveGps,
                 myLocation = myPos,
                 locationGranted = locationGranted,
                 onTouching = { mapTouched = it },
@@ -794,8 +807,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Rides recorded this session
-        RideHistoryCard(rides)
+        // Saved rides section with lite maps
+        SavedRidesSection(rideStore)
 
         // Fuel (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {

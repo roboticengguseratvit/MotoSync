@@ -1,6 +1,8 @@
 package com.example.motosync
 
+import android.content.Context
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,9 +11,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Timeline
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +27,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -105,6 +114,13 @@ class RideRecorder {
         val dtMs = timeMs - anchorTime
         if (dtMs <= 0L) return
 
+        val v = d / (dtMs / 1000.0)        // metres per second
+        if (v <= 70.0) {
+            if (_track.isEmpty() || haversine(_track.last(), pos) > 1.0) {
+                _track.add(pos)
+            }
+        }
+
         // Movement smaller than the GPS noise: keep the old anchor and let the distance build up
         val noiseM = max(3.0, accuracyM * 0.5)
         if (d < noiseM) {
@@ -112,14 +128,12 @@ class RideRecorder {
             return
         }
 
-        val v = d / (dtMs / 1000.0)        // metres per second
         if (v > 70.0) return               // a GPS jump, ignore it
 
         distanceM += d
         movingMs += if (v >= 0.5) dtMs else min(dtMs, 5000L)
         anchor = pos
         anchorTime = timeMs
-        _track.add(pos)
 
         // Speed over the last few seconds, so one noisy fix does not spike the top speed
         recent.addLast(timeMs to distanceM)
@@ -259,17 +273,18 @@ fun RouteShape(track: List<LatLon>, modifier: Modifier = Modifier) {
 fun RideSummaryCard(ride: RideSummary, previous: RideSummary?, onDismiss: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Ride complete", style = MaterialTheme.typography.titleMedium)
-            Text("${ride.source}  •  ${formatClock(ride.startedAtMs)}", fontSize = 12.sp)
+            Text("Ride summary", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("${ride.source}  •  ${formatClock(ride.startedAtMs)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Stat(formatKm(ride.distanceM), "Distance")
-                Stat(formatDuration(ride.elapsedMs), "Total time")
-                Stat(formatDuration(ride.movingMs), "Moving time")
+                Stat(formatDuration(ride.elapsedMs), "Total Time")
+                Stat(formatDuration(ride.movingMs), "Moving Time")
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Stat("%.1f km/h".format(ride.avgSpeedKmh), "Average speed")
-                Stat("%.1f km/h".format(ride.maxSpeedKmh), "Top speed")
+                Stat("%.1f km/h".format(ride.avgSpeedKmh), "Avg Speed")
+                Stat("%.1f km/h".format(ride.maxSpeedKmh), "Top Speed")
+                Stat("${(ride.distanceM / 1000.0 * 35).toInt()} kcal", "Est. Energy")
             }
 
             if (previous != null) {
@@ -277,7 +292,9 @@ fun RideSummaryCard(ride: RideSummary, previous: RideSummary?, onDismiss: () -> 
                 val word = if (diff >= 0) "faster" else "slower"
                 Text(
                     "Average speed is %.1f km/h %s than your previous ride (%s)."
-                        .format(abs(diff), word, previous.source)
+                        .format(abs(diff), word, previous.source),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -285,29 +302,123 @@ fun RideSummaryCard(ride: RideSummary, previous: RideSummary?, onDismiss: () -> 
                 track = ride.track,
                 modifier = Modifier.fillMaxWidth().height(160.dp)
             )
-            OutlinedButton(onClick = onDismiss) { Text("Close summary") }
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Close summary") }
         }
     }
 }
 
 // This session's rides, newest first
 @Composable
-fun RideHistoryCard(rides: List<RideSummary>) {
+fun RideHistoryCard(rides: List<RideSummary>, onSelectRide: (RideSummary) -> Unit, onClearHistory: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Rides this session", style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Timeline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Recent Rides (${rides.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                if (rides.isNotEmpty()) {
+                    ResetButton(
+                        label = "Reset history",
+                        message = "This deletes all saved rides. It can't be undone.",
+                        enabled = true,
+                        onConfirm = onClearHistory
+                    )
+                }
+            }
             if (rides.isEmpty()) {
-                Text("No rides yet. Start a simulated or live ride to record one.")
+                Text(
+                    "No rides recorded yet. Start tracking or start a route to record one!",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 rides.asReversed().take(5).forEachIndexed { i, r ->
                     val number = rides.size - i
-                    Text(
-                        "Ride $number  •  ${r.source}  •  ${formatKm(r.distanceM)}  •  " +
-                                "${formatDuration(r.elapsedMs)}  •  %.1f km/h avg".format(r.avgSpeedKmh)
-                    )
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectRide(r) },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Ride #$number (${r.source})", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(formatClock(r.startedAtMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("📏 ${formatKm(r.distanceM)}", fontSize = 13.sp)
+                                Text("⏱ ${formatDuration(r.elapsedMs)}", fontSize = 13.sp)
+                                Text("⚡ %.1f km/h".format(r.avgSpeedKmh), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(2.dp))
         }
     }
+}
+
+// ---------------- Ride persistence ----------------
+
+fun saveRides(context: Context, rides: List<RideSummary>) {
+    val arr = JSONArray()
+    rides.forEach { r ->
+        val obj = JSONObject()
+            .put("source", r.source)
+            .put("startedAtMs", r.startedAtMs)
+            .put("elapsedMs", r.elapsedMs)
+            .put("movingMs", r.movingMs)
+            .put("distanceM", r.distanceM)
+            .put("avgSpeedKmh", r.avgSpeedKmh)
+            .put("maxSpeedKmh", r.maxSpeedKmh)
+
+        val trackArr = JSONArray()
+        r.track.forEach { p ->
+            trackArr.put(JSONObject().put("lat", p.lat).put("lon", p.lon))
+        }
+        obj.put("track", trackArr)
+        arr.put(obj)
+    }
+    val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+    prefs.edit().putString("saved_rides", arr.toString()).apply()
+}
+
+fun loadRides(context: Context): List<RideSummary> {
+    val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+    val json = prefs.getString("saved_rides", null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(json)
+        val list = mutableListOf<RideSummary>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val trackArr = obj.getJSONArray("track")
+            val track = mutableListOf<LatLon>()
+            for (j in 0 until trackArr.length()) {
+                val pt = trackArr.getJSONObject(j)
+                track.add(LatLon(pt.getDouble("lat"), pt.getDouble("lon")))
+            }
+            list.add(
+                RideSummary(
+                    source = obj.optString("source", "Live"),
+                    startedAtMs = obj.optLong("startedAtMs", 0L),
+                    elapsedMs = obj.optLong("elapsedMs", 0L),
+                    movingMs = obj.optLong("movingMs", 0L),
+                    distanceM = obj.optDouble("distanceM", 0.0),
+                    avgSpeedKmh = obj.optDouble("avgSpeedKmh", 0.0),
+                    maxSpeedKmh = obj.optDouble("maxSpeedKmh", 0.0),
+                    track = track
+                )
+            )
+        }
+        list
+    }.getOrDefault(emptyList())
 }

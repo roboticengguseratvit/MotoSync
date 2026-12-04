@@ -1,2 +1,353 @@
 package com.example.motosync
 
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.GoogleMapOptions
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polyline
+import com.google.maps.android.compose.rememberCameraPositionState
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// ---------------- One saved ride: the stats AND its map (the GPS track) ----------------
+
+data class SavedRide(
+    val id: Long,                // the start time, so every ride has its own id
+    val source: String,          // "Live", "Simulated", ...
+    val startedAtMs: Long,
+    val elapsedMs: Long,
+    val movingMs: Long,
+    val distanceM: Double,
+    val avgSpeedKmh: Double,
+    val maxSpeedKmh: Double,
+    val track: List<LatLon>      // the route you rode, used to redraw the map
+)
+
+// ---------------- Saves rides in a private file on the phone ----------------
+
+class RideStore(context: Context) {
+    private val file = File(context.applicationContext.filesDir, "rides.json")
+
+    // Newest first. The screen updates by itself when this changes.
+    val rides = mutableStateListOf<SavedRide>()
+
+    init {
+        rides.addAll(readFile())
+    }
+
+    fun add(ride: SavedRide) {
+        rides.removeAll { it.id == ride.id }
+        rides.add(0, ride)
+        while (rides.size > MAX_RIDES) rides.removeAt(rides.size - 1)
+        writeFile()
+    }
+
+    fun delete(id: Long) {
+        rides.removeAll { it.id == id }
+        writeFile()
+    }
+
+    // Deletes every ride and its map, in memory and on the phone
+    fun clear() {
+        rides.clear()
+        writeFile()
+        runCatching { file.delete() }
+    }
+
+    private fun readFile(): List<SavedRide> {
+        if (!file.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(file.readText())
+            (0 until arr.length()).mapNotNull { i ->
+                runCatching { fromJson(arr.getJSONObject(i)) }.getOrNull()
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeFile() {
+        try {
+            val arr = JSONArray()
+            rides.forEach { arr.put(toJson(it)) }
+            val tmp = File(file.parentFile, "rides.json.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(arr.toString())
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            // Could not save. The rides stay in memory until the app closes.
+        }
+    }
+
+    private fun finite(x: Double) = if (x.isFinite()) x else 0.0
+
+    private fun toJson(r: SavedRide): JSONObject = JSONObject()
+        .put("id", r.id)
+        .put("source", r.source)
+        .put("startedAtMs", r.startedAtMs)
+        .put("elapsedMs", r.elapsedMs)
+        .put("movingMs", r.movingMs)
+        .put("distanceM", finite(r.distanceM))
+        .put("avgSpeedKmh", finite(r.avgSpeedKmh))
+        .put("maxSpeedKmh", finite(r.maxSpeedKmh))
+        .put("track", encodeTrack(thin(r.track)))
+
+    private fun fromJson(o: JSONObject): SavedRide = SavedRide(
+        id = o.getLong("id"),
+        source = o.optString("source", "Ride"),
+        startedAtMs = o.getLong("startedAtMs"),
+        elapsedMs = o.optLong("elapsedMs"),
+        movingMs = o.optLong("movingMs"),
+        distanceM = o.optDouble("distanceM", 0.0),
+        avgSpeedKmh = o.optDouble("avgSpeedKmh", 0.0),
+        maxSpeedKmh = o.optDouble("maxSpeedKmh", 0.0),
+        track = decodeTrack(o.optString("track", ""))
+    )
+
+    // Keeps the file small on very long rides
+    private fun thin(track: List<LatLon>): List<LatLon> {
+        if (track.size <= 1500) return track
+        val step = track.size / 1500 + 1
+        return track.filterIndexed { i, _ -> i % step == 0 } + track.last()
+    }
+
+    companion object {
+        const val MAX_RIDES = 200
+    }
+}
+
+// ---------------- The track as a short text (Google's polyline format) ----------------
+
+fun encodeTrack(points: List<LatLon>): String {
+    val sb = StringBuilder()
+    var prevLat = 0
+    var prevLon = 0
+    for (p in points) {
+        val lat = (p.lat * 1e5).roundToInt()
+        val lon = (p.lon * 1e5).roundToInt()
+        encodeValue(lat - prevLat, sb)
+        encodeValue(lon - prevLon, sb)
+        prevLat = lat
+        prevLon = lon
+    }
+    return sb.toString()
+}
+
+private fun encodeValue(value: Int, sb: StringBuilder) {
+    var v = if (value < 0) (value shl 1).inv() else (value shl 1)
+    while (v >= 0x20) {
+        sb.append((((v and 0x1f) or 0x20) + 63).toChar())
+        v = v shr 5
+    }
+    sb.append((v + 63).toChar())
+}
+
+fun decodeTrack(encoded: String): List<LatLon> {
+    val out = mutableListOf<LatLon>()
+    var index = 0
+    var lat = 0
+    var lon = 0
+    while (index < encoded.length) {
+        var result = 0
+        var shift = 0
+        var b: Int
+        do {
+            b = encoded[index++].code - 63
+            result = result or ((b and 0x1f) shl shift)
+            shift += 5
+        } while (b >= 0x20 && index < encoded.length)
+        lat += if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+
+        result = 0
+        shift = 0
+        do {
+            b = encoded[index++].code - 63
+            result = result or ((b and 0x1f) shl shift)
+            shift += 5
+        } while (b >= 0x20 && index < encoded.length)
+        lon += if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+
+        out.add(LatLon(lat / 1e5, lon / 1e5))
+    }
+    return out
+}
+
+// ---------------- Small formatters ----------------
+
+private fun fmtKm(m: Double) = "%.2f km".format(m / 1000.0)
+
+private fun fmtDur(ms: Long): String {
+    val t = ms / 1000
+    val h = t / 3600
+    val m = (t % 3600) / 60
+    val s = t % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+private fun fmtWhen(ms: Long): String =
+    SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(ms))
+
+// ---------------- The saved map (a light, non-scrolling Google map) ----------------
+
+@Composable
+fun SavedRideMap(track: List<LatLon>, modifier: Modifier = Modifier) {
+    val points = remember(track) { track.map { LatLng(it.lat, it.lon) } }
+    val cameraState = rememberCameraPositionState {
+        position = CameraPosition.fromLatLngZoom(points.firstOrNull() ?: LatLng(12.9716, 77.5946), 14f)
+    }
+    var loaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(loaded, points) {
+        if (loaded && points.size >= 2) {
+            try {
+                val b = LatLngBounds.builder()
+                points.forEach { b.include(it) }
+                cameraState.move(CameraUpdateFactory.newLatLngBounds(b.build(), 60))
+            } catch (e: Exception) {
+                // The map was not ready yet
+            }
+        }
+    }
+
+    GoogleMap(
+        modifier = modifier,
+        cameraPositionState = cameraState,
+        googleMapOptionsFactory = { GoogleMapOptions().liteMode(true) },
+        uiSettings = MapUiSettings(zoomControlsEnabled = false, mapToolbarEnabled = false),
+        onMapLoaded = { loaded = true }
+    ) {
+        if (points.size >= 2) {
+            Polyline(points = points, color = Color(0xFF4285F4), width = 10f)
+            Marker(
+                state = remember(points) { MarkerState(position = points.first()) },
+                title = "Start"
+            )
+            Marker(
+                state = remember(points) { MarkerState(position = points.last()) },
+                title = "End",
+                icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED)
+            )
+        }
+    }
+}
+
+// ---------------- The "Recent Rides" card ----------------
+
+@Composable
+private fun RideStat(value: String, label: String) {
+    Column {
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 11.sp)
+    }
+}
+
+@Composable
+fun SavedRideCard(ride: SavedRide, onDelete: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "${fmtWhen(ride.startedAtMs)}  •  ${ride.source}",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                RideStat(fmtKm(ride.distanceM), "Distance")
+                RideStat(fmtDur(ride.elapsedMs), "Time")
+                RideStat("%.1f km/h".format(ride.avgSpeedKmh), "Average")
+                RideStat("%.1f km/h".format(ride.maxSpeedKmh), "Top")
+            }
+            if (ride.track.size >= 2) {
+                RouteShape(
+                    track = ride.track,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            } else {
+                Text("No track saved for this ride (too short).")
+            }
+            ResetButton(
+                label = "Delete ride",
+                message = "Delete this ride and its map from this phone?"
+            ) { onDelete() }
+        }
+    }
+}
+
+@Composable
+fun SavedRidesSection(store: RideStore) {
+    val rides = store.rides
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Recent Rides (${rides.size})", style = MaterialTheme.typography.titleMedium)
+                ResetButton(
+                    label = "Reset history",
+                    message = "This deletes every saved ride and its map from this phone. It can't be undone.",
+                    enabled = rides.isNotEmpty()
+                ) { store.clear() }
+            }
+            if (rides.isEmpty()) {
+                Text("No rides recorded yet. Start tracking or start a route to record one.")
+            }
+            // Only the 10 newest show a map, so the page stays light
+            rides.take(10).forEach { ride ->
+                key(ride.id) { SavedRideCard(ride) { store.delete(ride.id) } }
+            }
+        }
+    }
+}
+
+fun RideSummary.toSaved() = SavedRide(
+    id = startedAtMs, source = source, startedAtMs = startedAtMs,
+    elapsedMs = elapsedMs, movingMs = movingMs, distanceM = distanceM,
+    avgSpeedKmh = avgSpeedKmh, maxSpeedKmh = maxSpeedKmh, track = track
+)
