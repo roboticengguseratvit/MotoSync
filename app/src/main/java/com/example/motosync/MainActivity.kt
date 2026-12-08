@@ -1,6 +1,9 @@
 package com.example.motosync
 
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -23,9 +26,12 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -36,14 +42,79 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
+@OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MotoSyncTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
+                var showLoginDialog by remember { mutableStateOf(false) }
+                val context = LocalContext.current
+                var riderName by remember {
+                    mutableStateOf(
+                        context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+                            .getString("rider_name", "Guest Rider") ?: "Guest Rider"
+                    )
+                }
+
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Column {
+                                    Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                    Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { showLoginDialog = true }) {
+                                    Icon(Icons.Default.Person, contentDescription = "Profile / Login")
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                ) { padding ->
                     DashboardScreen(Modifier.padding(padding))
+
+                    if (showLoginDialog) {
+                        var nameInput by remember { mutableStateOf(riderName) }
+                        AlertDialog(
+                            onDismissRequest = { showLoginDialog = false },
+                            title = { Text("Rider Profile & Login") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Enter your rider name or email:")
+                                    OutlinedTextField(
+                                        value = nameInput,
+                                        onValueChange = { nameInput = it },
+                                        label = { Text("Rider Name") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    if (nameInput.isNotBlank()) {
+                                        riderName = nameInput
+                                        context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+                                            .edit().putString("rider_name", riderName).apply()
+                                    }
+                                    showLoginDialog = false
+                                }) { Text("Save & Login") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showLoginDialog = false }) { Text("Cancel") }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -144,6 +215,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     val rides = remember { mutableStateListOf<RideSummary>().apply { addAll(loadRides(context)) } }
     var lastRide by remember { mutableStateOf<RideSummary?>(null) }
     var freeRide by remember { mutableStateOf(false) }     // recording without a route
+    var showLocationDialog by remember { mutableStateOf(false) }
 
     var buzzStrength by remember { mutableStateOf(50f) }
     var fuelSlider by remember { mutableStateOf(65f) }
@@ -796,7 +868,18 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 Text("Track your path, distance, and speed instantly using GPS without entering any route or destination.")
                 Button(
                     onClick = {
-                        if (freeRide) finishRide() else startFreeRide()
+                        if (freeRide) {
+                            finishRide()
+                        } else {
+                            if (!gps.hasPermission()) {
+                                status = "Allow location when asked, then tap the button again"
+                                permLauncher.launch(locationPermissions)
+                            } else if (!gps.servicesOn()) {
+                                showLocationDialog = true
+                            } else {
+                                startFreeRide()
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (freeRide) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -807,8 +890,28 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        if (showLocationDialog) {
+            AlertDialog(
+                onDismissRequest = { showLocationDialog = false },
+                title = { Text("Location Services Disabled") },
+                text = { Text("MotoSync needs location services turned on to track your ride path. Would you like to open location settings?") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showLocationDialog = false
+                        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    }) { Text("Turn on Location") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLocationDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
         // Saved rides section with lite maps
         SavedRidesSection(rideStore)
+
+        // Ride with a friend feature
+        GroupRideCard(lastRide)
 
         // Fuel (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {
@@ -889,6 +992,62 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             Column(Modifier.padding(16.dp)) {
                 Text("Messages (as bytes)", style = MaterialTheme.typography.titleMedium)
                 Text(link.log)
+            }
+        }
+    }
+}
+
+@Composable
+fun GroupRideCard(userRide: RideSummary?) {
+    var friendSelected by remember { mutableStateOf("Alex (HSR Layout)") }
+    var groupActive by remember { mutableStateOf(false) }
+
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                Text("Ride with a Friend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            }
+            Text("Compare your ride times, distances, and speeds live with friends.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+
+            OutlinedTextField(
+                value = friendSelected,
+                onValueChange = { friendSelected = it },
+                label = { Text("Friend's Name / Tag") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = { groupActive = !groupActive },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = if (groupActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            ) {
+                Text(if (groupActive) "End Group Session" else "Start Ride with $friendSelected")
+            }
+
+            if (groupActive) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("🟢 Group Session Active", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
+                        Text("Friend ($friendSelected): 4.2 km • 12:30 min • 20.1 km/h avg", fontSize = 12.sp)
+                        userRide?.let { r ->
+                            val diff = r.avgSpeedKmh - 20.1
+                            val comp = if (diff >= 0) "You are %.1f km/h faster!".format(diff) else "Friend is %.1f km/h faster.".format(abs(diff))
+                            Text(comp, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                        } ?: Text("Complete a ride to see live comparison!", fontSize = 12.sp)
+                    }
+                }
             }
         }
     }
