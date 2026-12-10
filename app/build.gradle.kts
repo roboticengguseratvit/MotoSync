@@ -3,6 +3,7 @@ import java.util.Properties // ADDED
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    id("com.google.gms.google-services")
 }
 
 // ADDED: reads MAPS_API_KEY from local.properties
@@ -60,6 +61,10 @@ dependencies {
     // ADDED: Google Maps for Jetpack Compose
     implementation("com.google.maps.android:maps-compose:6.12.0")
     implementation("androidx.compose.material:material-icons-extended")
+
+    // ADDED: Firebase Firestore for live group ride syncing
+    implementation(platform("com.google.firebase:firebase-bom:33.8.0"))
+    implementation("com.google.firebase:firebase-firestore")
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

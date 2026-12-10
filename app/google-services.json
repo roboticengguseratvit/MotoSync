@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "249181398845",
+    "project_id": "motosync-630db",
+    "storage_bucket": "motosync-630db.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:249181398845:android:b6ec5282716315bbdd0754",
+        "android_client_info": {
+          "package_name": "com.example.motosync"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBYnc_BeIMV3l6DM84BmHVxrnKTbXZy9R8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

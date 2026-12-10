@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import com.google.firebase.firestore.FirebaseFirestore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -177,6 +178,11 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+
+    val riderName = remember {
+        context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+            .getString("rider_name", "Guest Rider") ?: "Guest Rider"
+    }
 
     val fake = remember { FakeClusterLink() }
     val ble = remember { BleClusterLink(context.applicationContext) }
@@ -911,7 +917,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         SavedRidesSection(rideStore)
 
         // Ride with a friend feature
-        GroupRideCard(recorder, rides)
+        GroupRideCard(recorder, rides, riderName)
 
         // Fuel (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {
@@ -998,23 +1004,50 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>) {
-    var friendName by remember { mutableStateOf("Alex (HSR Layout)") }
+fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, riderName: String) {
     var roomCode by remember { mutableStateOf("MOTO42") }
     var groupActive by remember { mutableStateOf(false) }
 
-    var friendKm by remember { mutableStateOf(0.0) }
-    var friendSpeed by remember { mutableStateOf(19.5) }
+    var friendDistanceM by remember { mutableStateOf(0.0) }
+    var friendSpeedKmh by remember { mutableStateOf(0.0) }
+    var friendActiveName by remember { mutableStateOf("") }
 
-    LaunchedEffect(groupActive) {
-        if (!groupActive) {
-            friendKm = 0.0
-            return@LaunchedEffect
+    val db = remember { runCatching { FirebaseFirestore.getInstance() }.getOrNull() }
+
+    LaunchedEffect(groupActive, roomCode, riderName) {
+        if (!groupActive || db == null) return@LaunchedEffect
+        val roomRef = db.collection("group_rides").document(roomCode.uppercase())
+
+        val writeJob = launch {
+            while (groupActive) {
+                val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                val speed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
+                roomRef.collection("members").document(riderName).set(
+                    mapOf(
+                        "name" to riderName,
+                        "distanceM" to dist,
+                        "speedKmh" to speed,
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                )
+                delay(2000)
+            }
         }
-        while (groupActive) {
-            delay(2000)
-            friendSpeed = 18.0 + (Math.random() * 6.0)
-            friendKm += friendSpeed / 3600.0 * 2.0
+
+        val subscription = roomRef.collection("members").addSnapshotListener { snapshot, _ ->
+            snapshot?.documents?.forEach { doc ->
+                if (doc.id != riderName) {
+                    friendActiveName = doc.getString("name") ?: "Friend"
+                    friendDistanceM = doc.getDouble("distanceM") ?: 0.0
+                    friendSpeedKmh = doc.getDouble("speedKmh") ?: 0.0
+                }
+            }
+        }
+
+        try {
+            writeJob.join()
+        } finally {
+            subscription.remove()
         }
     }
 
@@ -1028,26 +1061,17 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-                Text("Ride with a Friend (Group Mode)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                Text("Ride with a Friend (Cloud Sync)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
             }
-            Text("Sync room codes to compare live speeds, distances, and ride times head-to-head.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            Text("Enter a shared Room Code to sync live rides with friends across devices via Firebase.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = friendName,
-                    onValueChange = { friendName = it },
-                    label = { Text("Friend's Name") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1.5f)
-                )
-                OutlinedTextField(
-                    value = roomCode,
-                    onValueChange = { roomCode = it.uppercase() },
-                    label = { Text("Room Code") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            OutlinedTextField(
+                value = roomCode,
+                onValueChange = { roomCode = it.uppercase() },
+                label = { Text("Group Room Code (e.g. MOTO42)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Button(
                 onClick = { groupActive = !groupActive },
@@ -1056,7 +1080,7 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>) {
             ) {
                 Icon(if (groupActive) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (groupActive) "End Group Session ($roomCode)" else "Join Room & Start Ride")
+                Text(if (groupActive) "Leave Group Room ($roomCode)" else "Join Room & Sync Live")
             }
 
             if (groupActive) {
@@ -1067,30 +1091,33 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>) {
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("🟢 Room: $roomCode Active", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
-                            Text("Connected with $friendName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("🟢 Cloud Room: $roomCode", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
+                            Text(if (friendActiveName.isNotBlank()) "Connected with $friendActiveName" else "Waiting for friend to join...", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
                         HorizontalDivider()
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            val myDist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                            val mySpeed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
                             Column {
-                                Text("You", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                Text(formatKm(if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text("%.1f km/h".format(if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0), fontSize = 11.sp)
+                                Text("You ($riderName)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                Text(formatKm(myDist), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("%.1f km/h".format(mySpeed), fontSize = 11.sp)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(friendName, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary)
-                                Text(formatKm(friendKm * 1000.0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text("%.1f km/h".format(friendSpeed), fontSize = 11.sp)
+                                Text(if (friendActiveName.isNotBlank()) friendActiveName else "Friend", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary)
+                                Text(formatKm(friendDistanceM), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("%.1f km/h".format(friendSpeedKmh), fontSize = 11.sp)
                             }
                         }
 
                         val myDist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
-                        val diffM = myDist - (friendKm * 1000.0)
+                        val diffM = myDist - friendDistanceM
                         val statusText = when {
+                            friendActiveName.isBlank() -> "Share room code $roomCode with your friend."
                             diffM > 10.0 -> "You are ahead by %.0f meters! 🚀".format(diffM)
-                            diffM < -10.0 -> "$friendName is ahead by %.0f meters. Push harder! 🏁".format(abs(diffM))
+                            diffM < -10.0 -> "$friendActiveName is ahead by %.0f meters. Push harder! 🏁".format(abs(diffM))
                             else -> "Neck and neck! 🤝"
                         }
                         Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
