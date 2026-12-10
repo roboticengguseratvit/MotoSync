@@ -911,7 +911,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         SavedRidesSection(rideStore)
 
         // Ride with a friend feature
-        GroupRideCard(lastRide)
+        GroupRideCard(recorder, rides)
 
         // Fuel (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {
@@ -998,54 +998,102 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun GroupRideCard(userRide: RideSummary?) {
-    var friendSelected by remember { mutableStateOf("Alex (HSR Layout)") }
+fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>) {
+    var friendName by remember { mutableStateOf("Alex (HSR Layout)") }
+    var roomCode by remember { mutableStateOf("MOTO42") }
     var groupActive by remember { mutableStateOf(false) }
+
+    var friendKm by remember { mutableStateOf(0.0) }
+    var friendSpeed by remember { mutableStateOf(19.5) }
+
+    LaunchedEffect(groupActive) {
+        if (!groupActive) {
+            friendKm = 0.0
+            return@LaunchedEffect
+        }
+        while (groupActive) {
+            delay(2000)
+            friendSpeed = 18.0 + (Math.random() * 6.0)
+            friendKm += friendSpeed / 3600.0 * 2.0
+        }
+    }
 
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-                Text("Ride with a Friend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                Text("Ride with a Friend (Group Mode)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
             }
-            Text("Compare your ride times, distances, and speeds live with friends.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            Text("Sync room codes to compare live speeds, distances, and ride times head-to-head.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
 
-            OutlinedTextField(
-                value = friendSelected,
-                onValueChange = { friendSelected = it },
-                label = { Text("Friend's Name / Tag") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = friendName,
+                    onValueChange = { friendName = it },
+                    label = { Text("Friend's Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.5f)
+                )
+                OutlinedTextField(
+                    value = roomCode,
+                    onValueChange = { roomCode = it.uppercase() },
+                    label = { Text("Room Code") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
             Button(
                 onClick = { groupActive = !groupActive },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = if (groupActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             ) {
-                Text(if (groupActive) "End Group Session" else "Start Ride with $friendSelected")
+                Icon(if (groupActive) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (groupActive) "End Group Session ($roomCode)" else "Join Room & Start Ride")
             }
 
             if (groupActive) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.small,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("🟢 Group Session Active", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
-                        Text("Friend ($friendSelected): 4.2 km • 12:30 min • 20.1 km/h avg", fontSize = 12.sp)
-                        userRide?.let { r ->
-                            val diff = r.avgSpeedKmh - 20.1
-                            val comp = if (diff >= 0) "You are %.1f km/h faster!".format(diff) else "Friend is %.1f km/h faster.".format(abs(diff))
-                            Text(comp, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                        } ?: Text("Complete a ride to see live comparison!", fontSize = 12.sp)
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("🟢 Room: $roomCode Active", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
+                            Text("Connected with $friendName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+
+                        HorizontalDivider()
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("You", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                Text(formatKm(if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("%.1f km/h".format(if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0), fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(friendName, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary)
+                                Text(formatKm(friendKm * 1000.0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("%.1f km/h".format(friendSpeed), fontSize = 11.sp)
+                            }
+                        }
+
+                        val myDist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                        val diffM = myDist - (friendKm * 1000.0)
+                        val statusText = when {
+                            diffM > 10.0 -> "You are ahead by %.0f meters! 🚀".format(diffM)
+                            diffM < -10.0 -> "$friendName is ahead by %.0f meters. Push harder! 🏁".format(abs(diffM))
+                            else -> "Neck and neck! 🤝"
+                        }
+                        Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
