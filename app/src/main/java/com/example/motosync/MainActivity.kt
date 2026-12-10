@@ -917,6 +917,9 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         // Saved rides section with lite maps
         SavedRidesSection(rideStore)
 
+        // Ride with a friend feature (Cloud Room Sync & Invite links)
+        GroupRideCard(recorder, rides, riderName)
+
         // Fuel (cluster -> phone)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
@@ -998,5 +1001,233 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 Text(link.log)
             }
         }
+    }
+}
+
+@Composable
+fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, riderName: String) {
+    var mode by remember { mutableStateOf("HOST") } // "HOST" or "JOIN"
+    var roomCodeInput by remember { mutableStateOf("") }
+    var activeRoomCode by remember { mutableStateOf<String?>(null) }
+    var groupActive by remember { mutableStateOf(false) }
+
+    var friendDistanceM by remember { mutableStateOf(0.0) }
+    var friendSpeedKmh by remember { mutableStateOf(0.0) }
+    var friendActiveName by remember { mutableStateOf("") }
+
+    val context = LocalContext.current
+    val deviceId = remember {
+        val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+        var id = prefs.getString("device_id", null)
+        if (id == null) {
+            id = "dev_" + UUID.randomUUID().toString().take(6)
+            prefs.edit().putString("device_id", id).apply()
+        }
+        id
+    }
+
+    val db = remember { runCatching { FirebaseFirestore.getInstance() }.getOrNull() }
+
+    LaunchedEffect(groupActive, activeRoomCode, riderName, deviceId) {
+        if (!groupActive || activeRoomCode == null || db == null) return@LaunchedEffect
+        val code = activeRoomCode!!
+        val roomRef = db.collection("group_rides").document(code)
+
+        val writeJob = launch {
+            while (groupActive) {
+                val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                val speed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
+                roomRef.collection("members").document(deviceId).set(
+                    mapOf(
+                        "name" to riderName,
+                        "distanceM" to dist,
+                        "speedKmh" to speed,
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                )
+                delay(2000)
+            }
+        }
+
+        val subscription = roomRef.collection("members").addSnapshotListener { snapshot, _ ->
+            snapshot?.documents?.forEach { doc ->
+                if (doc.id != deviceId) {
+                    friendActiveName = doc.getString("name") ?: "Friend"
+                    friendDistanceM = doc.getDouble("distanceM") ?: 0.0
+                    friendSpeedKmh = doc.getDouble("speedKmh") ?: 0.0
+                }
+            }
+        }
+
+        try {
+            writeJob.join()
+        } finally {
+            subscription.remove()
+        }
+    }
+
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                Text("Ride with a Friend (Cloud Room)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            }
+            Text("Create a room or join a friend via room code or invite link.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+
+            if (!groupActive) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { mode = "HOST" },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (mode == "HOST") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = if (mode == "HOST") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    ) {
+                        Text("1. Create Room")
+                    }
+                    Button(
+                        onClick = { mode = "JOIN" },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (mode == "JOIN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = if (mode == "JOIN") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    ) {
+                        Text("2. Join Room")
+                    }
+                }
+
+                if (mode == "HOST") {
+                    val generatedCode = remember { "MOTO" + (1000..9999).random() }
+                    val inviteLink = "https://motosync.app/join?room=$generatedCode"
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Your Room Code:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(generatedCode, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+                                OutlinedButton(onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MotoSync Invite", inviteLink))
+                                    android.widget.Toast.makeText(context, "Invite link copied!", android.widget.Toast.LENGTH_SHORT).show()
+                                }) {
+                                    Text("Copy Link")
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                activeRoomCode = generatedCode
+                                groupActive = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Start Hosting Room ($generatedCode)")
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = roomCodeInput,
+                            onValueChange = { roomCodeInput = it },
+                            label = { Text("Enter Room Code or Paste Invite Link") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                val code = parseRoomCode(roomCodeInput)
+                                if (code.isNotBlank()) {
+                                    activeRoomCode = code
+                                    groupActive = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = roomCodeInput.isNotBlank()
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Join Room & Start Syncing")
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("🟢 Connected to Room: $activeRoomCode", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
+                            TextButton(onClick = {
+                                groupActive = false
+                                activeRoomCode = null
+                                friendActiveName = ""
+                            }) {
+                                Text("Leave", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            }
+                        }
+
+                        Text(if (friendActiveName.isNotBlank()) "Friend Connected: $friendActiveName" else "Waiting for friend to join...", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                        HorizontalDivider()
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            val myDist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                            val mySpeed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
+                            Column {
+                                Text("You ($riderName)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                Text(formatKm(myDist), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("%.1f km/h".format(mySpeed), fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(if (friendActiveName.isNotBlank()) friendActiveName else "Friend", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary)
+                                Text(formatKm(friendDistanceM), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("%.1f km/h".format(friendSpeedKmh), fontSize = 11.sp)
+                            }
+                        }
+
+                        val myDist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                        val diffM = myDist - friendDistanceM
+                        val statusText = when {
+                            friendActiveName.isBlank() -> "Share room code $activeRoomCode or invite link with your friend."
+                            diffM > 10.0 -> "You are ahead by %.0f meters! 🚀".format(diffM)
+                            diffM < -10.0 -> "$friendActiveName is ahead by %.0f meters. Push harder! 🏁".format(abs(diffM))
+                            else -> "Neck and neck! 🤝"
+                        }
+                        Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun parseRoomCode(input: String): String {
+    val clean = input.trim().uppercase()
+    return if (clean.contains("ROOM=")) {
+        clean.substringAfter("ROOM=").substringBefore("&").uppercase()
+    } else {
+        clean
     }
 }
