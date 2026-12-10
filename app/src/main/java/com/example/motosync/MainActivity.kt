@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 import com.google.firebase.firestore.FirebaseFirestore
+import java.util.UUID
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -1012,9 +1013,20 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
     var friendSpeedKmh by remember { mutableStateOf(0.0) }
     var friendActiveName by remember { mutableStateOf("") }
 
+    val context = LocalContext.current
+    val deviceId = remember {
+        val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+        var id = prefs.getString("device_id", null)
+        if (id == null) {
+            id = "dev_" + UUID.randomUUID().toString().take(6)
+            prefs.edit().putString("device_id", id).apply()
+        }
+        id
+    }
+
     val db = remember { runCatching { FirebaseFirestore.getInstance() }.getOrNull() }
 
-    LaunchedEffect(groupActive, roomCode, riderName) {
+    LaunchedEffect(groupActive, roomCode, riderName, deviceId) {
         if (!groupActive || db == null) return@LaunchedEffect
         val roomRef = db.collection("group_rides").document(roomCode.uppercase())
 
@@ -1022,7 +1034,7 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
             while (groupActive) {
                 val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
                 val speed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
-                roomRef.collection("members").document(riderName).set(
+                roomRef.collection("members").document(deviceId).set(
                     mapOf(
                         "name" to riderName,
                         "distanceM" to dist,
@@ -1036,7 +1048,7 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
 
         val subscription = roomRef.collection("members").addSnapshotListener { snapshot, _ ->
             snapshot?.documents?.forEach { doc ->
-                if (doc.id != riderName) {
+                if (doc.id != deviceId) {
                     friendActiveName = doc.getString("name") ?: "Friend"
                     friendDistanceM = doc.getDouble("distanceM") ?: 0.0
                     friendSpeedKmh = doc.getDouble("speedKmh") ?: 0.0
