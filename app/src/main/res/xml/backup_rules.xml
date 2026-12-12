@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="file" path="rides.json" />
+    <exclude domain="file" path="rides.json.tmp" />
+    <exclude domain="sharedpref" path="motosync_prefs.xml" />
+    <exclude domain="sharedpref" path="motosync_prefs.xml.bak" />
 </full-backup-content>

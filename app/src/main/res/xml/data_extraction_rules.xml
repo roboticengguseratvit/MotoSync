@@ -2,8 +2,14 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="rides.json" />
+        <exclude domain="file" path="rides.json.tmp" />
+        <exclude domain="sharedpref" path="motosync_prefs.xml" />
+        <exclude domain="sharedpref" path="motosync_prefs.xml.bak" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="rides.json" />
+        <exclude domain="file" path="rides.json.tmp" />
+        <exclude domain="sharedpref" path="motosync_prefs.xml" />
+        <exclude domain="sharedpref" path="motosync_prefs.xml.bak" />
     </device-transfer>
 </data-extraction-rules>

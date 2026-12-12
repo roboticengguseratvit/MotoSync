@@ -58,13 +58,7 @@ private fun httpPost(url: String, body: String, headers: Map<String, String>): S
     try {
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
-        if (code != 200) {
-            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-            val msg = runCatching {
-                JSONObject(err).getJSONObject("error").getString("message")
-            }.getOrDefault("server replied $code")
-            throw Exception(msg.take(160))
-        }
+        if (code != 200) throw Exception("server replied $code")
         return conn.inputStream.bufferedReader().use { it.readText() }
     } catch (e: UnknownHostException) {
         throw Exception("no internet connection")

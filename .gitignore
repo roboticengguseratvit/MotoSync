@@ -5,6 +5,9 @@ build/
 .externalNativeBuild
 .cxx
 
+*.apk
+*.aab
+
 # Private files, never commit these
 local.properties
 app/src/main/java/com/example/motosync/Secrets.kt

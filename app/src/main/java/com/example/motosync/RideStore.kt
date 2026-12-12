@@ -39,9 +39,15 @@ import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
+import motosync.security.AtomicRideFile
+import motosync.security.RideHistory
+import motosync.security.RideHistoryResult
+import motosync.security.RideHistoryStorage
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,59 +70,66 @@ data class SavedRide(
 // ---------------- Saves rides in a private file on the phone ----------------
 
 class RideStore(context: Context) {
-    private val file = File(context.applicationContext.filesDir, "rides.json")
+    private val appContext = context.applicationContext
+    private val file = AtomicRideFile(File(appContext.filesDir, "rides.json").toPath())
+    private val preferences = appContext.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+    private val history = RideHistory(object : RideHistoryStorage<SavedRide> {
+        override fun read(): List<SavedRide> {
+            val source = file.read() ?: return emptyList()
+            return try {
+                val array = JSONArray(source)
+                (0 until array.length()).map { fromJson(array.getJSONObject(it)) }
+            } catch (error: JSONException) {
+                throw IOException("Unreadable local ride history", error)
+            }
+        }
 
-    // Newest first. The screen updates by itself when this changes.
-    val rides = mutableStateListOf<SavedRide>()
+        override fun purgeLegacyCopies() {
+            file.purgeTemporary()
+            // Even after a failed commit, retry so the on-disk value is removed.
+            if (!preferences.edit().remove("saved_rides").commit()) {
+                throw IOException("Could not remove legacy history")
+            }
+        }
+
+        override fun replace(rides: List<SavedRide>) {
+            val json = try {
+                JSONArray().apply { rides.forEach { put(toJson(it)) } }.toString()
+            } catch (error: JSONException) {
+                throw IOException("Could not encode local ride history", error)
+            }
+            file.replace(json)
+        }
+    }, MAX_RIDES, SavedRide::id)
+
+    private val savedRides = mutableStateListOf<SavedRide>()
+    val rides: List<SavedRide> get() = savedRides
+    var storageFailed by mutableStateOf(false)
+        private set
+
+    // Stable oldest-first view used by the summary and the existing group-ride effect.
+    val summaries: List<RideSummary> = object : AbstractList<RideSummary>() {
+        override val size: Int get() = savedRides.size
+        override fun get(index: Int): RideSummary =
+            savedRides[savedRides.lastIndex - index].toSummary()
+    }
 
     init {
-        rides.addAll(readFile())
+        publish(history.initialize())
     }
 
-    fun add(ride: SavedRide) {
-        rides.removeAll { it.id == ride.id }
-        rides.add(0, ride)
-        while (rides.size > MAX_RIDES) rides.removeAt(rides.size - 1)
-        writeFile()
-    }
+    fun add(ride: SavedRide): Boolean = publish(history.add(ride))
+    fun delete(id: Long): Boolean = publish(history.delete(id))
+    fun clear(): Boolean = publish(history.clear())
 
-    fun delete(id: Long) {
-        rides.removeAll { it.id == id }
-        writeFile()
-    }
-
-    // Deletes every ride and its map, in memory and on the phone
-    fun clear() {
-        rides.clear()
-        writeFile()
-        runCatching { file.delete() }
-    }
-
-    private fun readFile(): List<SavedRide> {
-        if (!file.exists()) return emptyList()
-        return try {
-            val arr = JSONArray(file.readText())
-            (0 until arr.length()).mapNotNull { i ->
-                runCatching { fromJson(arr.getJSONObject(i)) }.getOrNull()
-            }
-        } catch (e: Exception) {
-            emptyList()
+    private fun publish(result: RideHistoryResult): Boolean {
+        storageFailed = result != RideHistoryResult.Applied
+        val stored = history.rides
+        if (savedRides != stored) {
+            savedRides.clear()
+            savedRides.addAll(stored)
         }
-    }
-
-    private fun writeFile() {
-        try {
-            val arr = JSONArray()
-            rides.forEach { arr.put(toJson(it)) }
-            val tmp = File(file.parentFile, "rides.json.tmp")
-            tmp.writeText(arr.toString())
-            if (!tmp.renameTo(file)) {
-                file.writeText(arr.toString())
-                tmp.delete()
-            }
-        } catch (e: Exception) {
-            // Could not save. The rides stay in memory until the app closes.
-        }
+        return !storageFailed
     }
 
     private fun finite(x: Double) = if (x.isFinite()) x else 0.0
@@ -319,7 +332,11 @@ fun SavedRideCard(ride: SavedRide, onDelete: () -> Unit) {
 }
 
 @Composable
-fun SavedRidesSection(store: RideStore) {
+fun SavedRidesSection(
+    store: RideStore,
+    onDeleted: (Long?) -> Unit,
+    onStorageFailure: () -> Unit
+) {
     val rides = store.rides
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -332,15 +349,21 @@ fun SavedRidesSection(store: RideStore) {
                 ResetButton(
                     label = "Reset history",
                     message = "This deletes every saved ride and its map from this phone. It can't be undone.",
-                    enabled = rides.isNotEmpty()
-                ) { store.clear() }
+                    enabled = rides.isNotEmpty() || store.storageFailed
+                ) {
+                    if (store.clear()) onDeleted(null) else onStorageFailure()
+                }
             }
             if (rides.isEmpty()) {
                 Text("No rides recorded yet. Start tracking or start a route to record one.")
             }
             // Only the 10 newest show a map, so the page stays light
             rides.take(10).forEach { ride ->
-                key(ride.id) { SavedRideCard(ride) { store.delete(ride.id) } }
+                key(ride.id) {
+                    SavedRideCard(ride) {
+                        if (store.delete(ride.id)) onDeleted(ride.id) else onStorageFailure()
+                    }
+                }
             }
         }
     }
@@ -350,4 +373,8 @@ fun RideSummary.toSaved() = SavedRide(
     id = startedAtMs, source = source, startedAtMs = startedAtMs,
     elapsedMs = elapsedMs, movingMs = movingMs, distanceM = distanceM,
     avgSpeedKmh = avgSpeedKmh, maxSpeedKmh = maxSpeedKmh, track = track
+)
+private fun SavedRide.toSummary() = RideSummary(
+    source = source, startedAtMs = startedAtMs, elapsedMs = elapsedMs, movingMs = movingMs,
+    distanceM = distanceM, avgSpeedKmh = avgSpeedKmh, maxSpeedKmh = maxSpeedKmh, track = track
 )

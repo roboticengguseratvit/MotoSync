@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import com.google.firebase.firestore.FirebaseFirestore
 import java.util.UUID
 import androidx.activity.ComponentActivity
@@ -31,6 +32,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,6 +49,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import motosync.security.BlePayloadError
+import motosync.security.BlePayloadKind
+import motosync.security.BlePayloadValidation
 
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
@@ -187,6 +194,14 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 
     val fake = remember { FakeClusterLink() }
     val ble = remember { BleClusterLink(context.applicationContext) }
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    DisposableEffect(lifecycle, ble) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) ble.refreshTelemetry()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
     var useReal by remember { mutableStateOf(false) }
     fun cl(): ClusterLink = if (useReal) ble else fake
     val link = cl()
@@ -219,8 +234,13 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     // Ride tracking
     val recorder = remember { RideRecorder() }
     val rideStore = remember { RideStore(context.applicationContext) }
-    val rides = remember { mutableStateListOf<RideSummary>().apply { addAll(loadRides(context)) } }
+    val rides = rideStore.summaries
     var lastRide by remember { mutableStateOf<RideSummary?>(null) }
+    LaunchedEffect(rideStore) {
+        if (rideStore.storageFailed) {
+            Toast.makeText(context, "Could not load or clean up local ride history", Toast.LENGTH_SHORT).show()
+        }
+    }
     var freeRide by remember { mutableStateOf(false) }     // recording without a route
     var showLocationDialog by remember { mutableStateOf(false) }
 
@@ -239,18 +259,12 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             status = "Ride was too short to save (under 20 m)"
             return
         }
-        rides.add(ride)
+        if (!rideStore.add(ride.toSaved())) {
+            Toast.makeText(context, "Could not save local ride history", Toast.LENGTH_SHORT).show()
+            return
+        }
         lastRide = ride
-        saveRides(context, rides)
-        rideStore.add(ride.toSaved())
         scope.launch { scrollState.animateScrollTo(0) }
-    }
-
-    fun clearRideHistory() {
-        rides.clear()
-        saveRides(context, rides)
-        lastRide = null
-        status = "Ride history cleared"
     }
 
     fun stopNavigation(message: String) {
@@ -275,7 +289,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         nav = s
         cl().sendNavigation(s.direction, s.distanceToTurnM)
         if (s.road != lastStreet) {
-            lastStreet = s.road
+            val street = Protocol.encodeStreet(s.road)
+            if (BlePayloadValidation.validate(BlePayloadKind.Street, street) == BlePayloadError.None) {
+                lastStreet = s.road
+            }
             cl().sendStreet(s.road)
         }
         cl().sendTrip(s.etaMin, s.remainingM)
@@ -915,7 +932,15 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         }
 
         // Saved rides section with lite maps
-        SavedRidesSection(rideStore)
+        SavedRidesSection(
+            store = rideStore,
+            onDeleted = { id ->
+                if (id == null || lastRide?.startedAtMs == id) lastRide = null
+            },
+            onStorageFailure = {
+                Toast.makeText(context, "Could not delete local ride history", Toast.LENGTH_SHORT).show()
+            }
+        )
 
         // Ride with a friend feature (Cloud Room Sync & Invite links)
         GroupRideCard(recorder, rides, riderName)
@@ -994,10 +1019,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Log of bytes
+        // Redacted message diagnostics
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                Text("Messages (as bytes)", style = MaterialTheme.typography.titleMedium)
+                Text("Message diagnostics", style = MaterialTheme.typography.titleMedium)
                 Text(link.log)
             }
         }

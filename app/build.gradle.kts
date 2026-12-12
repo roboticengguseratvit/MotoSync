@@ -12,6 +12,13 @@ val localProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+fun telemetryDeadline(property: String): Long {
+    // Provisional integration-test default; override after device measurements.
+    val configured = providers.gradleProperty(property).orNull ?: return 3_000L
+    return configured.toLongOrNull()?.takeIf { it > 0 }
+        ?: error("$property must be a positive interval in milliseconds")
+}
+
 android {
     namespace = "com.example.motosync"
     compileSdk {
@@ -29,6 +36,8 @@ android {
 
         // ADDED: passes the key into the manifest
         manifestPlaceholders["MAPS_API_KEY"] = localProps.getProperty("MAPS_API_KEY", "")
+        buildConfigField("long", "MOTOSYNC_FUEL_FRESHNESS_MS", telemetryDeadline("motosyncFuelFreshnessMs").toString() + "L")
+        buildConfigField("long", "MOTOSYNC_BATTERY_FRESHNESS_MS", telemetryDeadline("motosyncBatteryFreshnessMs").toString() + "L")
     }
 
     buildTypes {
@@ -44,6 +53,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

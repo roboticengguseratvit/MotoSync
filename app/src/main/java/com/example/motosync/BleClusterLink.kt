@@ -19,11 +19,23 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import java.util.UUID
+import motosync.security.BleDiagnostics
+import motosync.security.BlePayloadError
+import motosync.security.BlePayloadKind
+import motosync.security.BlePayloadValidation
+import motosync.security.ReconnectSettings
+import motosync.security.BleFreshness
+import motosync.security.BleFreshnessDeadlines
+import motosync.security.FreshnessOutcome
+import motosync.security.FreshnessStatus
+import motosync.security.TimedSignal
+import motosync.security.DiagnosticDirection
 
 // Permissions needed for Bluetooth on this phone's Android version
 fun blePermissions(): Array<String> =
@@ -46,6 +58,7 @@ class BleClusterLink(private val context: Context) : ClusterLink {
     override var rangeKm by mutableStateOf(0)
     override var batteryVolts by mutableStateOf(0f)
     override var log by mutableStateOf("Nothing sent yet")
+    private val diagnostics = BleDiagnostics()
 
     // ---------- Internal state ----------
     private val main = Handler(Looper.getMainLooper())
@@ -57,14 +70,20 @@ class BleClusterLink(private val context: Context) : ClusterLink {
     private var errorMessage: String? = null
     private val chars = HashMap<UUID, BluetoothGattCharacteristic>()
 
+    private val fuelDeadlineMs = BuildConfig.MOTOSYNC_FUEL_FRESHNESS_MS
+    private val batteryDeadlineMs = BuildConfig.MOTOSYNC_BATTERY_FRESHNESS_MS
+    // Navigation on Android is outbound. This tracker receives telemetry only.
+    private val freshness = BleFreshness(BleFreshnessDeadlines(Long.MAX_VALUE, fuelDeadlineMs, batteryDeadlineMs))
+    private var telemetryConnection: Long? = null
+    private val telemetryExpiry = Runnable { refreshTelemetry() }
+
     // Bluetooth allows only one operation at a time, so we queue them
     private val queue = ArrayDeque<() -> Boolean>()
     private var busy = false
     private var opId = 0
 
     // Remembered so a reconnect starts with up-to-date settings
-    private var lastStreet = ""
-    private var lastBuzz = -1
+    private val reconnectSettings = ReconnectSettings()
 
     private val cccdUuid: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
@@ -94,6 +113,7 @@ class BleClusterLink(private val context: Context) : ClusterLink {
         main.removeCallbacks(retryRunnable)
         stopScan()
         connected = false
+        clearTelemetry()
         val g = gatt
         if (g != null) {
             statusText = "Disconnecting..."
@@ -182,7 +202,7 @@ class BleClusterLink(private val context: Context) : ClusterLink {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             main.post {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    if (g === gatt) {
+                    if (g === gatt && active) {
                         statusText = "Connected, setting up..."
                         g.discoverServices()
                     }
@@ -193,31 +213,37 @@ class BleClusterLink(private val context: Context) : ClusterLink {
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            main.post { setupServices(g) }
+            main.post {
+                if (g === gatt && active) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) setupServices(g) else g.disconnect()
+                }
+            }
         }
 
         override fun onCharacteristicWrite(
             g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int
         ) {
-            main.post { busy = false; pump() }
+            main.post { if (g === gatt && connected) { busy = false; pump() } }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
-            main.post { busy = false; pump() }
+            main.post { if (g === gatt && connected) { busy = false; pump() } }
         }
 
         // Android 13 and newer
         override fun onCharacteristicChanged(
             g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray
         ) {
-            main.post { handleNotification(c.uuid, value) }
+            val id = c.uuid
+            main.post { handleNotification(g, id, value) }
         }
 
         // Android 12 and older
         @Deprecated("Used on Android 12 and older")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            val v = c.value ?: return
-            main.post { handleNotification(c.uuid, v) }
+            val id = c.uuid
+            val value = c.value?.copyOf() ?: return
+            main.post { handleNotification(g, id, value) }
         }
     }
 
@@ -226,6 +252,7 @@ class BleClusterLink(private val context: Context) : ClusterLink {
         if (g !== gatt) return
         gatt = null
         connected = false
+        clearTelemetry()
         chars.clear()
         queue.clear()
         busy = false
@@ -238,7 +265,7 @@ class BleClusterLink(private val context: Context) : ClusterLink {
     }
 
     private fun setupServices(g: BluetoothGatt) {
-        if (g !== gatt) return
+        if (g !== gatt || !active || connected) return
         val service = g.getService(Protocol.SERVICE)
         if (service == null) {
             errorMessage = "Device found, but it has no MotoSync service"
@@ -254,6 +281,7 @@ class BleClusterLink(private val context: Context) : ClusterLink {
             Protocol.FUEL, Protocol.BATTERY, Protocol.ALERT, Protocol.TRIP
         ).forEach { id -> service.getCharacteristic(id)?.let { chars[id] = it } }
 
+        telemetryConnection = freshness.connect()
         connected = true
         statusText = "Connected"
 
@@ -261,11 +289,11 @@ class BleClusterLink(private val context: Context) : ClusterLink {
         enableNotifications(g, Protocol.BATTERY)
 
         // Send the latest settings again so a new connection starts up to date
-        if (lastBuzz >= 0) {
-            write(Protocol.BUZZ_STRENGTH, Protocol.encodeBuzzStrength(lastBuzz), "BUZZ STRENGTH")
+        reconnectSettings.strengthForReconnect()?.let {
+            write(Protocol.BUZZ_STRENGTH, it, BlePayloadKind.VibrationStrength)
         }
-        if (lastStreet.isNotEmpty()) {
-            write(Protocol.STREET, Protocol.encodeStreet(lastStreet), "STREET")
+        reconnectSettings.streetForReconnect()?.let {
+            write(Protocol.STREET, it, BlePayloadKind.Street)
         }
     }
 
@@ -310,11 +338,17 @@ class BleClusterLink(private val context: Context) : ClusterLink {
         }
     }
 
-    private fun write(id: UUID, bytes: ByteArray, label: String) {
+    private fun write(id: UUID, bytes: ByteArray?, kind: BlePayloadKind) {
         if (!connected) return
         val c = chars[id] ?: return      // the cluster doesn't offer this one, skip
         val g = gatt ?: return
-        record(label, bytes)
+        if (bytes == null) {
+            record(kind, DiagnosticDirection.Outbound, 0, BlePayloadError.InvalidEnum)
+            return
+        }
+        val rejection = BlePayloadValidation.validate(kind, bytes)
+        record(kind, DiagnosticDirection.Outbound, bytes.size, rejection)
+        if (rejection != BlePayloadError.None) return
         enqueue {
             val type = if ((c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0)
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -332,49 +366,103 @@ class BleClusterLink(private val context: Context) : ClusterLink {
 
     // ---------- Data coming from the cluster ----------
 
-    private fun handleNotification(id: UUID, value: ByteArray) {
-        when (id) {
-            Protocol.FUEL -> {
-                Protocol.decodeFuel(value)?.let {
-                    fuelPercent = it.percent
-                    rangeKm = it.rangeKm
-                    fuelKnown = true
-                }
-                record("FUEL (received)", value)
-            }
-            Protocol.BATTERY -> {
-                Protocol.decodeBattery(value)?.let {
-                    batteryVolts = it
-                    batteryKnown = true
-                }
-                record("BATTERY (received)", value)
-            }
+    private fun handleNotification(g: BluetoothGatt, id: UUID, value: ByteArray) {
+        if (g !== gatt || !connected) return
+        val kind = when (id) {
+            Protocol.FUEL -> BlePayloadKind.Fuel
+            Protocol.BATTERY -> BlePayloadKind.Battery
+            else -> BlePayloadKind.Unsupported
         }
+        val connection = telemetryConnection
+        if (connection == null) {
+            record(kind, DiagnosticDirection.Inbound, value.size, BlePayloadError.InvalidConfiguration)
+            return
+        }
+
+        val result = freshness.receive(connection, kind, value, SystemClock.elapsedRealtime())
+        val rejection = when (result.outcome) {
+            FreshnessOutcome.Applied -> BlePayloadError.None
+            FreshnessOutcome.RejectedPayload -> result.validationError
+            else -> BlePayloadError.InvalidConfiguration
+        }
+        record(kind, DiagnosticDirection.Inbound, value.size, rejection)
+        if (result.outcome != FreshnessOutcome.RejectedPayload) refreshTelemetry()
     }
 
-    private fun record(label: String, bytes: ByteArray) {
-        val line = "$label: ${Protocol.toHex(bytes)}"
-        log = (line + "\n" + log).lines().take(8).joinToString("\n")
+    fun refreshTelemetry() {
+        main.removeCallbacks(telemetryExpiry)
+        if (telemetryConnection == null) return
+        val now = SystemClock.elapsedRealtime()
+        freshness.poll(now)
+        publishTelemetry()
+        val delay = listOfNotNull(
+            remaining(freshness.fuel, fuelDeadlineMs, now),
+            remaining(freshness.batteryDecivolts, batteryDeadlineMs, now)
+        ).minOrNull()
+        if (delay != null) main.postDelayed(telemetryExpiry, delay.coerceAtMost(Int.MAX_VALUE.toLong()))
+    }
+
+    private fun remaining(signal: TimedSignal<*>, deadline: Long, now: Long): Long? =
+        when (signal.status) {
+            FreshnessStatus.Valid, FreshnessStatus.Fault -> deadline - (now - signal.timestampMs)
+            else -> null
+        }
+
+    private fun clearTelemetry() {
+        main.removeCallbacks(telemetryExpiry)
+        telemetryConnection?.let { freshness.disconnect(it) }
+        telemetryConnection = null
+        publishTelemetry()
+    }
+
+    private fun publishTelemetry() {
+        val fuel = freshness.fuel
+        val battery = freshness.batteryDecivolts
+        fuelKnown = fuel.status == FreshnessStatus.Valid || fuel.status == FreshnessStatus.Fault
+        fuelPercent = if (fuelKnown) fuel.value?.percent ?: 0 else 0
+        rangeKm = if (fuel.status == FreshnessStatus.Valid) fuel.value?.rangeKm ?: 0 else 0
+        batteryKnown = battery.status == FreshnessStatus.Valid
+        batteryVolts = if (batteryKnown) (battery.value ?: 0) / 10f else 0f
+    }
+
+    private fun record(
+        kind: BlePayloadKind,
+        direction: DiagnosticDirection,
+        length: Int,
+        rejection: BlePayloadError = BlePayloadError.None
+    ) {
+        diagnostics.record(kind, direction, length, rejection)
+        log = diagnostics.summary()
     }
 
     // ---------- Messages the app sends ----------
 
-    override fun sendNavigation(direction: Int, distanceM: Int) =
-        write(Protocol.NAVIGATION, Protocol.encodeNavigation(direction, distanceM), "NAV")
+    override fun sendNavigation(direction: Int, distanceM: Int) {
+        if (direction == Protocol.DIR_OFF) reconnectSettings.clearStreet()
+        write(Protocol.NAVIGATION, Protocol.validatedNavigation(direction, distanceM), BlePayloadKind.Navigation)
+    }
 
     override fun sendStreet(name: String) {
-        lastStreet = name
-        write(Protocol.STREET, Protocol.encodeStreet(name), "STREET")
+        val bytes = Protocol.encodeStreet(name)
+        val error = reconnectSettings.rememberStreet(bytes)
+        if (error == BlePayloadError.None) write(Protocol.STREET, bytes, BlePayloadKind.Street)
+        else record(BlePayloadKind.Street, DiagnosticDirection.Outbound, bytes.size, error)
     }
 
     override fun sendTrip(etaMin: Int, remainingM: Int) =
-        write(Protocol.TRIP, Protocol.encodeTrip(etaMin, remainingM), "TRIP")
+        write(Protocol.TRIP, Protocol.encodeTrip(etaMin, remainingM), BlePayloadKind.Trip)
 
     override fun sendBuzzStrength(percent: Int) {
-        lastBuzz = percent
-        write(Protocol.BUZZ_STRENGTH, Protocol.encodeBuzzStrength(percent), "BUZZ STRENGTH")
+        if (percent !in 0..100) {
+            record(BlePayloadKind.VibrationStrength, DiagnosticDirection.Outbound, 0, BlePayloadError.OutOfRange)
+            return
+        }
+        val bytes = Protocol.encodeBuzzStrength(percent)
+        if (reconnectSettings.rememberStrength(bytes) == BlePayloadError.None) {
+            write(Protocol.BUZZ_STRENGTH, bytes, BlePayloadKind.VibrationStrength)
+        }
     }
 
     override fun sendTestBuzz(which: Int) =
-        write(Protocol.TEST_BUZZ, Protocol.encodeTestBuzz(which), "TEST BUZZ")
+        write(Protocol.TEST_BUZZ, Protocol.validatedTestBuzz(which), BlePayloadKind.TestBuzz)
 }

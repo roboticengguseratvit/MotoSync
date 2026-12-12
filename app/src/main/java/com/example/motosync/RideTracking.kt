@@ -1,6 +1,5 @@
 package com.example.motosync
 
-import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,8 +17,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Timeline
-import org.json.JSONArray
-import org.json.JSONObject
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,7 +158,12 @@ class RideRecorder {
             avgSpeedKmh = avg,
             maxSpeedKmh = maxSpeedKmh,
             track = track.toList()
-        )
+        ).also {
+            // The finished summary owns the track. Release the recorder's copy.
+            _track.clear()
+            anchor = null
+            recent.clear()
+        }
     }
 }
 
@@ -365,60 +367,4 @@ fun RideHistoryCard(rides: List<RideSummary>, onSelectRide: (RideSummary) -> Uni
             Spacer(Modifier.height(2.dp))
         }
     }
-}
-
-// ---------------- Ride persistence ----------------
-
-fun saveRides(context: Context, rides: List<RideSummary>) {
-    val arr = JSONArray()
-    rides.forEach { r ->
-        val obj = JSONObject()
-            .put("source", r.source)
-            .put("startedAtMs", r.startedAtMs)
-            .put("elapsedMs", r.elapsedMs)
-            .put("movingMs", r.movingMs)
-            .put("distanceM", r.distanceM)
-            .put("avgSpeedKmh", r.avgSpeedKmh)
-            .put("maxSpeedKmh", r.maxSpeedKmh)
-
-        val trackArr = JSONArray()
-        r.track.forEach { p ->
-            trackArr.put(JSONObject().put("lat", p.lat).put("lon", p.lon))
-        }
-        obj.put("track", trackArr)
-        arr.put(obj)
-    }
-    val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
-    prefs.edit().putString("saved_rides", arr.toString()).apply()
-}
-
-fun loadRides(context: Context): List<RideSummary> {
-    val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
-    val json = prefs.getString("saved_rides", null) ?: return emptyList()
-    return runCatching {
-        val arr = JSONArray(json)
-        val list = mutableListOf<RideSummary>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val trackArr = obj.getJSONArray("track")
-            val track = mutableListOf<LatLon>()
-            for (j in 0 until trackArr.length()) {
-                val pt = trackArr.getJSONObject(j)
-                track.add(LatLon(pt.getDouble("lat"), pt.getDouble("lon")))
-            }
-            list.add(
-                RideSummary(
-                    source = obj.optString("source", "Live"),
-                    startedAtMs = obj.optLong("startedAtMs", 0L),
-                    elapsedMs = obj.optLong("elapsedMs", 0L),
-                    movingMs = obj.optLong("movingMs", 0L),
-                    distanceM = obj.optDouble("distanceM", 0.0),
-                    avgSpeedKmh = obj.optDouble("avgSpeedKmh", 0.0),
-                    maxSpeedKmh = obj.optDouble("maxSpeedKmh", 0.0),
-                    track = track
-                )
-            )
-        }
-        list
-    }.getOrDefault(emptyList())
 }

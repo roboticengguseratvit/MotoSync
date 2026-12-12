@@ -1,6 +1,7 @@
 package com.example.motosync
 
 import java.util.UUID
+import motosync.security.BlePayloadValidation
 
 // Everything here follows the MotoSync Bluetooth Message List.
 object Protocol {
@@ -42,11 +43,11 @@ object Protocol {
         )
     }
 
-    // Plain text, cut to 20 bytes
-    fun encodeStreet(name: String): ByteArray {
-        val bytes = name.toByteArray(Charsets.UTF_8)
-        return if (bytes.size > 20) bytes.copyOf(20) else bytes
-    }
+    // Validate before narrowing a caller-supplied integer to a byte.
+    fun validatedNavigation(direction: Int, distanceM: Int): ByteArray? =
+        if (BlePayloadValidation.isNavigationDirection(direction)) encodeNavigation(direction, distanceM) else null
+
+    fun encodeStreet(name: String): ByteArray = BlePayloadValidation.encodeLegacyStreet(name)
 
     // 1 byte: 0 to 100 percent
     fun encodeBuzzStrength(percent: Int): ByteArray =
@@ -54,6 +55,9 @@ object Protocol {
 
     // 1 byte: 1 = left, 2 = right, 3 = U-turn
     fun encodeTestBuzz(which: Int): ByteArray = byteArrayOf(which.toByte())
+
+    fun validatedTestBuzz(which: Int): ByteArray? =
+        if (BlePayloadValidation.isTestBuzzCode(which)) encodeTestBuzz(which) else null
 
     // 6 bytes: ETA in minutes (2 bytes), distance left in metres (4 bytes), low byte first
     fun encodeTrip(etaMin: Int, remainingM: Int): ByteArray {

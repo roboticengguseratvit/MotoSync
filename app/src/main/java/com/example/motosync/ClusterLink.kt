@@ -4,6 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.math.roundToInt
+import motosync.security.BleDiagnostics
+import motosync.security.BlePayloadKind
+import motosync.security.BlePayloadError
+import motosync.security.BlePayloadValidation
+import motosync.security.DiagnosticDirection
 
 // The app talks to the cluster ONLY through this.
 interface ClusterLink {
@@ -37,28 +42,31 @@ class FakeClusterLink : ClusterLink {
     override var batteryVolts by mutableStateOf(12.6f)
     override var log by mutableStateOf("Nothing sent yet")
 
-    private fun record(label: String, bytes: ByteArray) {
-        val line = "$label: ${Protocol.toHex(bytes)}"
-        log = (line + "\n" + log).lines().take(8).joinToString("\n")
+    private val diagnostics = BleDiagnostics()
+
+    private fun record(kind: BlePayloadKind, payload: ByteArray?) {
+        val reason = if (payload == null) BlePayloadError.InvalidEnum else BlePayloadValidation.validate(kind, payload)
+        diagnostics.record(kind, DiagnosticDirection.Outbound, payload?.size ?: 0, reason)
+        log = diagnostics.summary()
     }
 
     override fun connect() { connected = true }
     override fun disconnect() { connected = false }
 
     override fun sendNavigation(direction: Int, distanceM: Int) =
-        record("NAV", Protocol.encodeNavigation(direction, distanceM))
+        record(BlePayloadKind.Navigation, Protocol.validatedNavigation(direction, distanceM))
 
     override fun sendStreet(name: String) =
-        record("STREET", Protocol.encodeStreet(name))
+        record(BlePayloadKind.Street, Protocol.encodeStreet(name))
 
     override fun sendTrip(etaMin: Int, remainingM: Int) =
-        record("TRIP", Protocol.encodeTrip(etaMin, remainingM))
+        record(BlePayloadKind.Trip, Protocol.encodeTrip(etaMin, remainingM))
 
     override fun sendBuzzStrength(percent: Int) =
-        record("BUZZ STRENGTH", Protocol.encodeBuzzStrength(percent))
+        record(BlePayloadKind.VibrationStrength, Protocol.encodeBuzzStrength(percent))
 
     override fun sendTestBuzz(which: Int) =
-        record("TEST BUZZ", Protocol.encodeTestBuzz(which))
+        record(BlePayloadKind.TestBuzz, Protocol.validatedTestBuzz(which))
 
     // Pretend the cluster sent these (builds real bytes, then decodes them)
     fun simulateFuel(percent: Int, rangeKm: Int) {
