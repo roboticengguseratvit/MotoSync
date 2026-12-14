@@ -501,9 +501,9 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
                     contentDescription = "Ride Story Card",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(520.dp)
+                        .height(460.dp)
                         .clip(RoundedCornerShape(16.dp)),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Fit
                 )
 
                 Button(
