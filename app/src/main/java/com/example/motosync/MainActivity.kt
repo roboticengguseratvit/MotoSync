@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
@@ -60,9 +63,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MotoSyncTheme {
-                val context = LocalContext.current
-                val prefs = remember { context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
+            val context = LocalContext.current
+            val prefs = remember { context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
+            var themeMode by remember { mutableStateOf(prefs.getString("theme_mode", "system") ?: "system") }
+            val darkTheme = when (themeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> isSystemInDarkTheme()
+            }
+
+            MotoSyncTheme(darkTheme = darkTheme) {
                 var isLoggedIn by remember { mutableStateOf(prefs.getBoolean("is_logged_in", false)) }
                 var riderName by remember { mutableStateOf(prefs.getString("rider_name", "") ?: "") }
 
@@ -81,6 +91,12 @@ class MainActivity : ComponentActivity() {
                 } else {
                     MainAppScaffold(
                         riderName = riderName,
+                        darkTheme = darkTheme,
+                        onToggleTheme = {
+                            val newMode = if (darkTheme) "light" else "dark"
+                            themeMode = newMode
+                            prefs.edit().putString("theme_mode", newMode).apply()
+                        },
                         onLogout = {
                             prefs.edit().putBoolean("is_logged_in", false).apply()
                             isLoggedIn = false
@@ -179,7 +195,7 @@ fun LoginScreen(initialName: String, onLoginSuccess: (String) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainAppScaffold(riderName: String, onLogout: () -> Unit) {
+fun MainAppScaffold(riderName: String, darkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
@@ -191,6 +207,12 @@ fun MainAppScaffold(riderName: String, onLogout: () -> Unit) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = onToggleTheme) {
+                        Icon(
+                            if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "Toggle Theme"
+                        )
+                    }
                     IconButton(onClick = onLogout) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Log Out")
                     }
