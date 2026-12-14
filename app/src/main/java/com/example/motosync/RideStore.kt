@@ -5,8 +5,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -31,6 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -410,14 +417,33 @@ fun SavedRidesSection(
 @Composable
 fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var capturedBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bgBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val riderName = remember {
+        context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
+            .getString("rider_name", "Rider") ?: "Rider"
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
         if (bitmap != null) {
-            capturedBitmap = bitmap
-            Toast.makeText(context, "Photo attached to ride!", Toast.LENGTH_SHORT).show()
+            bgBitmap = bitmap
+            Toast.makeText(context, "Photo captured!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val bmp = runCatching {
+                val stream = context.contentResolver.openInputStream(uri)
+                android.graphics.BitmapFactory.decodeStream(stream)
+            }.getOrNull()
+            if (bmp != null) {
+                bgBitmap = bmp
+                Toast.makeText(context, "Photo loaded from gallery!", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -439,7 +465,7 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Ride Preview", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text("Ride Story Card", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("${fmtWhen(ride.startedAtMs)}  •  ${ride.source}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = onDismiss) {
@@ -447,74 +473,55 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
                     }
                 }
 
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            RideStat(fmtKm(ride.distanceM), "Distance")
-                            RideStat(fmtDur(ride.elapsedMs), "Total Time")
-                            RideStat(fmtDur(ride.movingMs), "Moving Time")
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            RideStat("%.1f km/h".format(ride.avgSpeedKmh), "Avg Speed")
-                            RideStat("%.1f km/h".format(ride.maxSpeedKmh), "Top Speed")
-                            RideStat("${(ride.distanceM / 1000.0 * 35).toInt()} kcal", "Est. Energy")
-                        }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { cameraLauncher.launch(null) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Take Photo")
+                    }
+                    OutlinedButton(
+                        onClick = { galleryLauncher.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Upload Gallery")
                     }
                 }
 
-                if (ride.track.size >= 2) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Full Route Track", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            RouteShape(
-                                track = ride.track,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(300.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                        }
-                    }
+                val storyBitmap = remember(ride, bgBitmap, riderName) {
+                    generateRideStoryBitmap(ride, bgBitmap, riderName)
                 }
 
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Ride Photo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        if (capturedBitmap != null) {
-                            Image(
-                                bitmap = capturedBitmap!!.asImageBitmap(),
-                                contentDescription = "Ride Photo",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(240.dp)
-                                    .clip(RoundedCornerShape(12.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            OutlinedButton(
-                                onClick = { cameraLauncher.launch(null) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Retake Photo")
-                            }
-                        } else {
-                            Button(
-                                onClick = { cameraLauncher.launch(null) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Take Photo to Save with Ride")
-                            }
-                        }
-                    }
-                }
+                Image(
+                    bitmap = storyBitmap.asImageBitmap(),
+                    contentDescription = "Ride Story Card",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(520.dp)
+                        .clip(RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.Crop
+                )
 
                 Button(
+                    onClick = {
+                        val success = saveBitmapToGallery(context, storyBitmap)
+                        if (success) {
+                            Toast.makeText(context, "Saved story to phone gallery!", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, "Failed to save image", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                ) {
+                    Text("📥 Save Story to Phone Gallery", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -522,6 +529,142 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+fun generateRideStoryBitmap(ride: SavedRide, bgBitmap: android.graphics.Bitmap?, riderName: String): android.graphics.Bitmap {
+    val width = 1080
+    val height = 1920
+    val resultBitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(resultBitmap)
+
+    if (bgBitmap != null) {
+        val src = android.graphics.Rect(0, 0, bgBitmap.width, bgBitmap.height)
+        val dst = android.graphics.Rect(0, 0, width, height)
+        canvas.drawBitmap(bgBitmap, src, dst, null)
+    } else {
+        canvas.drawColor(android.graphics.Color.DKGRAY)
+    }
+
+    val paint = android.graphics.Paint().apply {
+        shader = android.graphics.LinearGradient(
+            0f, 0f, 0f, height.toFloat(),
+            intArrayOf(android.graphics.Color.argb(160, 0, 0, 0), android.graphics.Color.TRANSPARENT, android.graphics.Color.argb(200, 0, 0, 0)),
+            null, android.graphics.Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+
+    val textPaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.WHITE
+        isAntiAlias = true
+        textSize = 54f
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    val labelPaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.argb(200, 255, 255, 255)
+        isAntiAlias = true
+        textSize = 32f
+    }
+
+    canvas.drawText("Distance", 80f, 130f, labelPaint)
+    canvas.drawText(fmtKm(ride.distanceM), 80f, 200f, textPaint)
+
+    canvas.drawText("Moving Time", 420f, 130f, labelPaint)
+    canvas.drawText(fmtDur(ride.movingMs), 420f, 200f, textPaint)
+
+    canvas.drawText("Maximum speed", 760f, 130f, labelPaint)
+    canvas.drawText("%.0f km/h".format(ride.maxSpeedKmh), 760f, 200f, textPaint)
+
+    if (ride.track.size >= 2) {
+        val trackPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#4285F4")
+            strokeWidth = 16f
+            isAntiAlias = true
+            style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        val startPaint = android.graphics.Paint().apply { color = android.graphics.Color.parseColor("#2E7D32"); isAntiAlias = true }
+        val endPaint = android.graphics.Paint().apply { color = android.graphics.Color.parseColor("#C62828"); isAntiAlias = true }
+
+        val minLat = ride.track.minOf { it.lat }
+        val maxLat = ride.track.maxOf { it.lat }
+        val minLon = ride.track.minOf { it.lon }
+        val maxLon = ride.track.maxOf { it.lon }
+        val cosLat = kotlin.math.cos(Math.toRadians((minLat + maxLat) / 2))
+        val w = kotlin.math.max((maxLon - minLon) * cosLat, 1e-7)
+        val h = kotlin.math.max(maxLat - minLat, 1e-7)
+
+        val mapLeft = 100f
+        val mapTop = 450f
+        val mapWidth = 880f
+        val mapHeight = 1000f
+
+        val scale = kotlin.math.min(mapWidth / w, mapHeight / h)
+        val offX = mapLeft + (mapWidth - (w * scale).toFloat()) / 2f
+        val offY = mapTop + (mapHeight - (h * scale).toFloat()) / 2f
+
+        fun toPx(p: LatLon): android.graphics.PointF {
+            val x = offX + ((p.lon - minLon) * cosLat * scale).toFloat()
+            val y = mapTop + mapHeight - (offY - mapTop) - ((p.lat - minLat) * scale).toFloat()
+            return android.graphics.PointF(x, y)
+        }
+
+        val path = android.graphics.Path()
+        ride.track.forEachIndexed { i, p ->
+            val pt = toPx(p)
+            if (i == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+        }
+        canvas.drawPath(path, trackPaint)
+
+        val firstPt = toPx(ride.track.first())
+        val lastPt = toPx(ride.track.last())
+        canvas.drawCircle(firstPt.x, firstPt.y, 22f, startPaint)
+        canvas.drawCircle(lastPt.x, lastPt.y, 22f, endPaint)
+    }
+
+    val namePaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.WHITE
+        isAntiAlias = true
+        textSize = 80f
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    val datePaint = android.graphics.Paint().apply {
+        color = android.graphics.Color.argb(200, 255, 255, 255)
+        isAntiAlias = true
+        textSize = 38f
+    }
+
+    canvas.drawText(riderName, 80f, height - 200f, namePaint)
+    canvas.drawText(SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ride.startedAtMs)), 80f, height - 120f, datePaint)
+
+    return resultBitmap
+}
+
+fun saveBitmapToGallery(context: Context, bitmap: android.graphics.Bitmap): Boolean {
+    return try {
+        val filename = "MotoSync_Story_${System.currentTimeMillis()}.jpg"
+        val fos = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/MotoSync")
+            }
+            val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            uri?.let { context.contentResolver.openOutputStream(it) }
+        } else {
+            val imagesDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES)
+            val dir = File(imagesDir, "MotoSync").apply { mkdirs() }
+            val image = File(dir, filename)
+            java.io.FileOutputStream(image)
+        }
+        fos?.use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it)
+            true
+        } ?: false
+    } catch (e: Exception) {
+        false
     }
 }
 
