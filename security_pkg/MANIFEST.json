@@ -1,0 +1,29 @@
+{
+  "package": "android",
+  "android_base": "a5fc4f8061d8436d5c4453c756da773c848e2ba8",
+  "security_baseline": "3fbe2d193c6c429b523471cd37fe7300a8da03bd",
+  "files_sha256": {
+    "README.md": "b10dc8c1f80bf4e05c97d14af06a7da2c71941e2ac262fb468d21311852c1d4a",
+    "docs/security/TARA.md": "0b1ca03aa750f11ea116d4fb3281dc32b0b32728f6baff25deb5e63d94a89909",
+    "docs/security/android_integration.md": "b2eccb8ff8c68998bca0172717936d7c8f21bef0a142636c286ed357cdef0d95",
+    "docs/security/android_privacy.md": "81f4dab09b0cd2c5921c193198e81db25ad882c1ddb23b6a0dbed19b1885b138",
+    "docs/security/patches/android-security-a5fc4f8.patch": "200d3c0e46c6b304686c9d0dce136bfac83a02a94fe86827042f65aa356a8c7b",
+    "docs/security/security_requirements.md": "0e31db33327dd674ebac7f86ebe75336dccbca485e5139207fb6cac00574cfac",
+    "docs/security/verification_matrix.md": "b94a76efd2365d9f395a61958f85807fff9d6e0f55fbdde2473cb52b2b17b7b5",
+    "kotlin/freshness/CommunicationFreshness.kt": "88b8a571218b310c828ce4b6c763b09731e68bfa026009c7840410f48d1d48ce",
+    "kotlin/privacy/BleDiagnostics.kt": "65fc8d78c163dda889a42174f69c5ef8d42cb1f0d125d4a61f5df9619eef92dc",
+    "kotlin/privacy/RideHistory.kt": "bac54366ed1796749a307de15a68f556c6ff6c5712c8b4827734df511b399aa3",
+    "kotlin/validation/BlePayloadValidation.kt": "dfd48207a07158dc3429aa386fe3cf144670c183eedc4634176faaaafa48b69e",
+    "kotlin/validation/ReconnectSettings.kt": "1949ad43762aac94323e98d82fc61038bf08b83b4309e1f75e09ea4a5b0d1777",
+    "tests/fixtures/ble_freshness.tsv": "aae5544a83d9ac6771d322c0e2215bacfab1821a78065846de7458032e9fffd8",
+    "tests/fixtures/ble_payloads.tsv": "752980c83e8ecee60188728f478923ca94c8821f75c6a68d7bd594377198a067",
+    "tests/fixtures/pinned_ble_payloads.tsv": "8b0fc71a87ebebb05cd5af9b82f9073f0141a86a0013be1b5c6b61dcf4570401",
+    "tests/kotlin/AndroidPrivacyTest.kt": "819c3e899e3823f696ae632d881e91c533ab07af1454720faf0b2717f041b41b",
+    "tests/kotlin/AndroidProtocolPatchTest.kt": "720ac4f93e79e0fa3cb0ccb8930621ecb0be13616f97430083d4b05191a7d7a9",
+    "tests/kotlin/BlePayloadValidationTest.kt": "5cfbb8b58a5c5a690788b19892bb3f63dd14dca81c00051425ef7dc376d1bc4a",
+    "tests/kotlin/CommunicationFreshnessTest.kt": "d8cf4e7a54668705d549b8662abf565f430f75817757fb1402fbd5fa58cf676f",
+    "tests/test_release_scan.py": "19787af383ab093e74f5ff54d382078065e0eb46b9c3c80fa90be3b791785568",
+    "tests/verify_android_privacy_patch.py": "d48f0ec1e83e37e7fe61ef9c10b7c3410bd5ccb325c0903142d2bfe893600fdc",
+    "tools/scan_release.py": "24d404dadb832b73d7e0a1c6e2214fe24896950e339054da16617232a5402b3e"
+  }
+}

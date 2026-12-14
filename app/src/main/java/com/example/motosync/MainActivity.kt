@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -59,74 +61,148 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MotoSyncTheme {
-                var showLoginDialog by remember { mutableStateOf(false) }
                 val context = LocalContext.current
-                var riderName by remember {
-                    mutableStateOf(
-                        context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
-                            .getString("rider_name", "Guest Rider") ?: "Guest Rider"
+                val prefs = remember { context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
+                var isLoggedIn by remember { mutableStateOf(prefs.getBoolean("is_logged_in", false)) }
+                var riderName by remember { mutableStateOf(prefs.getString("rider_name", "") ?: "") }
+
+                if (!isLoggedIn) {
+                    LoginScreen(
+                        initialName = riderName,
+                        onLoginSuccess = { name ->
+                            riderName = name
+                            prefs.edit()
+                                .putBoolean("is_logged_in", true)
+                                .putString("rider_name", name)
+                                .apply()
+                            isLoggedIn = true
+                        }
                     )
-                }
-
-                Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                Column {
-                                    Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                    Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-                                }
-                            },
-                            actions = {
-                                IconButton(onClick = { showLoginDialog = true }) {
-                                    Icon(Icons.Default.Person, contentDescription = "Profile / Login")
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                ) { padding ->
-                    DashboardScreen(Modifier.padding(padding))
-
-                    if (showLoginDialog) {
-                        var nameInput by remember { mutableStateOf(riderName) }
-                        AlertDialog(
-                            onDismissRequest = { showLoginDialog = false },
-                            title = { Text("Rider Profile & Login") },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Enter your rider name or email:")
-                                    OutlinedTextField(
-                                        value = nameInput,
-                                        onValueChange = { nameInput = it },
-                                        label = { Text("Rider Name") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    if (nameInput.isNotBlank()) {
-                                        riderName = nameInput
-                                        context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
-                                            .edit().putString("rider_name", riderName).apply()
-                                    }
-                                    showLoginDialog = false
-                                }) { Text("Save & Login") }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showLoginDialog = false }) { Text("Cancel") }
-                            }
-                        )
-                    }
+                } else {
+                    MainAppScaffold(
+                        riderName = riderName,
+                        onLogout = {
+                            prefs.edit().putBoolean("is_logged_in", false).apply()
+                            isLoggedIn = false
+                        }
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+fun LoginScreen(initialName: String, onLoginSuccess: (String) -> Unit) {
+    var name by remember { mutableStateOf(initialName) }
+    var email by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf("") }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(96.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.Navigation,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Text("MotoSync", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("Smart Motorcycle HUD & Tracking", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            Spacer(Modifier.height(32.dp))
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it; errorMessage = "" },
+                label = { Text("Rider Name") },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it; errorMessage = "" },
+                label = { Text("Email Address") },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (errorMessage.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Spacer(Modifier.height(24.dp))
+
+            Button(
+                onClick = {
+                    if (name.isBlank() || email.isBlank()) {
+                        errorMessage = "Please enter both your name and email."
+                    } else if (!email.contains("@")) {
+                        errorMessage = "Please enter a valid email address."
+                    } else {
+                        onLoginSuccess(name.trim())
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Text("Start Riding / Log In", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainAppScaffold(riderName: String, onLogout: () -> Unit) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onLogout) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Log Out")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            )
+        }
+    ) { padding ->
+        DashboardScreen(Modifier.padding(padding))
     }
 }
 
