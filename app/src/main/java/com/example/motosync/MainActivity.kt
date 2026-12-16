@@ -1182,16 +1182,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // Saved rides section with lite maps
-        SavedRidesSection(
-            store = rideStore,
-            onDeleted = { id ->
-                if (id == null || lastRide?.startedAtMs == id) lastRide = null
-            },
-            onStorageFailure = {
-                Toast.makeText(context, "Could not delete local ride history", Toast.LENGTH_SHORT).show()
-            }
-        )
+
 
         // Ride with a friend feature (Cloud Room Sync & Invite links)
         GroupRideCard(recorder, rides, riderName)
