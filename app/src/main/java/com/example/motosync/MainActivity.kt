@@ -1350,13 +1350,27 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                     if (conn.responseCode == 200) {
                         val responseText = conn.inputStream.bufferedReader().use { it.readText() }
                         val jsonArray = org.json.JSONArray(responseText)
+                        var foundFriend = false
                         for (i in 0 until jsonArray.length()) {
                             val obj = jsonArray.getJSONObject(i)
                             val devId = obj.optString("device_id")
                             if (devId != deviceId) {
-                                friendActiveName = obj.optString("name", "Friend")
-                                friendDistanceM = obj.optDouble("distance_m", 0.0)
-                                friendSpeedKmh = obj.optDouble("speed_kmh", 0.0)
+                                val name = obj.optString("name", "Friend")
+                                val dist = obj.optDouble("distance_m", 0.0)
+                                val speed = obj.optDouble("speed_kmh", 0.0)
+                                foundFriend = true
+                                withContext(Dispatchers.Main) {
+                                    friendActiveName = name
+                                    friendDistanceM = dist
+                                    friendSpeedKmh = speed
+                                }
+                            }
+                        }
+                        if (!foundFriend) {
+                            withContext(Dispatchers.Main) {
+                                friendActiveName = ""
+                                friendDistanceM = 0.0
+                                friendSpeedKmh = 0.0
                             }
                         }
                     }
