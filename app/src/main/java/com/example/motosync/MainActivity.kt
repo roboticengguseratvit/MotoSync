@@ -35,6 +35,9 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
@@ -79,11 +82,12 @@ class MainActivity : ComponentActivity() {
                 if (!isLoggedIn) {
                     LoginScreen(
                         initialName = riderName,
-                        onLoginSuccess = { name ->
+                        onLoginSuccess = { name, email ->
                             riderName = name
                             prefs.edit()
                                 .putBoolean("is_logged_in", true)
                                 .putString("rider_name", name)
+                                .putString("rider_email", email)
                                 .apply()
                             isLoggedIn = true
                         }
@@ -109,7 +113,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun LoginScreen(initialName: String, onLoginSuccess: (String) -> Unit) {
+fun LoginScreen(initialName: String, onLoginSuccess: (String, String) -> Unit) {
     var name by remember { mutableStateOf(initialName) }
     var email by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
@@ -180,7 +184,7 @@ fun LoginScreen(initialName: String, onLoginSuccess: (String) -> Unit) {
                     } else if (!email.contains("@")) {
                         errorMessage = "Please enter a valid email address."
                     } else {
-                        onLoginSuccess(name.trim())
+                        onLoginSuccess(name.trim(), email.trim().lowercase())
                     }
                 },
                 modifier = Modifier
@@ -196,35 +200,186 @@ fun LoginScreen(initialName: String, onLoginSuccess: (String) -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppScaffold(riderName: String, darkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit) {
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var currentScreen by remember { mutableStateOf("dashboard") } // "dashboard", "group_ride", "ride_history", "color_picker"
+
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
+    var riderColorHex by remember { mutableStateOf(prefs.getString("rider_color", "#00E5FF") ?: "#00E5FF") }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = Color(android.graphics.Color.parseColor(riderColorHex)),
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Person, contentDescription = null, tint = Color.Black)
+                        }
                     }
-                },
-                actions = {
-                    IconButton(onClick = onToggleTheme) {
-                        Icon(
-                            if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            contentDescription = "Toggle Theme"
-                        )
-                    }
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Log Out")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    Text(riderName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("MotoSync Rider", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                    label = { Text("Dashboard HUD") },
+                    selected = currentScreen == "dashboard",
+                    onClick = {
+                        currentScreen = "dashboard"
+                        scope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
-            )
+
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Group, contentDescription = null) },
+                    label = { Text("Ride with a Friend") },
+                    selected = currentScreen == "group_ride",
+                    onClick = {
+                        currentScreen = "group_ride"
+                        scope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Timeline, contentDescription = null) },
+                    label = { Text("Recent Ride History") },
+                    selected = currentScreen == "ride_history",
+                    onClick = {
+                        currentScreen = "ride_history"
+                        scope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                    label = { Text("Custom Rider Color") },
+                    selected = currentScreen == "color_picker",
+                    onClick = {
+                        currentScreen = "color_picker"
+                        scope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null) },
+                    label = { Text("Log Out") },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onLogout()
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
         }
-    ) { padding ->
-        DashboardScreen(Modifier.padding(padding))
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Default.Menu, contentDescription = "Open Sidebar Menu")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onToggleTheme) {
+                            Icon(
+                                if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = "Toggle Theme"
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
+            }
+        ) { padding ->
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                when (currentScreen) {
+                    "group_ride" -> {
+                        val recorder = remember { RideRecorder() }
+                        val rideStore = remember { RideStore(context.applicationContext) }
+                        Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
+                            GroupRideCard(recorder, rideStore.summaries, riderName)
+                        }
+                    }
+                    "ride_history" -> {
+                        val rideStore = remember { RideStore(context.applicationContext) }
+                        Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
+                            SavedRidesSection(
+                                store = rideStore,
+                                onDeleted = {},
+                                onStorageFailure = {}
+                            )
+                        }
+                    }
+                    "color_picker" -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("Choose Your Comparison Color", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Select the color that represents you on the rider tracker and comparison meters.", style = MaterialTheme.typography.bodyMedium)
+
+                            val colors = listOf(
+                                "#00E5FF" to "Electric Cyan",
+                                "#00E676" to "Neon Green",
+                                "#29B6F6" to "Electric Blue",
+                                "#FF4081" to "Hot Pink",
+                                "#FF9100" to "Sunset Orange",
+                                "#E040FB" to "Electric Purple"
+                            )
+                            colors.forEach { (hex, name) ->
+                                Button(
+                                    onClick = {
+                                        riderColorHex = hex
+                                        prefs.edit().putString("rider_color", hex).apply()
+                                        Toast.makeText(context, "Color set to $name", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(android.graphics.Color.parseColor(hex)))
+                                ) {
+                                    Text(name, fontWeight = FontWeight.Bold, color = Color.Black)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        DashboardScreen(Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
     }
 }
 
