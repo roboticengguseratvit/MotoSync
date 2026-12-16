@@ -1126,6 +1126,9 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 }
 
+private const val SUPABASE_URL = "https://faxdgueytxaeiyvxrxiq.supabase.co"
+private const val SUPABASE_KEY = "sb_publishable_2urakqz08gu2dhTRWP0S-A_Nb0J_rch"
+
 @Composable
 fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, riderName: String) {
     var mode by remember { mutableStateOf("HOST") } // "HOST" or "JOIN"
@@ -1133,16 +1136,13 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
     var activeRoomCode by remember { mutableStateOf<String?>(null) }
     var groupActive by remember { mutableStateOf(false) }
 
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
-    var supabaseUrl by remember { mutableStateOf(prefs.getString("supabase_url", "") ?: "") }
-    var supabaseKey by remember { mutableStateOf(prefs.getString("supabase_key", "") ?: "") }
-
     var friendDistanceM by remember { mutableStateOf(0.0) }
     var friendSpeedKmh by remember { mutableStateOf(0.0) }
     var friendActiveName by remember { mutableStateOf("") }
 
+    val context = LocalContext.current
     val deviceId = remember {
+        val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
         var id = prefs.getString("device_id", null)
         if (id == null) {
             id = "dev_" + UUID.randomUUID().toString().take(6)
@@ -1151,10 +1151,10 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
         id
     }
 
-    LaunchedEffect(groupActive, activeRoomCode, riderName, deviceId, supabaseUrl, supabaseKey) {
-        if (!groupActive || activeRoomCode == null || supabaseUrl.isBlank() || supabaseKey.isBlank()) return@LaunchedEffect
+    LaunchedEffect(groupActive, activeRoomCode, riderName, deviceId) {
+        if (!groupActive || activeRoomCode == null) return@LaunchedEffect
         val code = activeRoomCode!!
-        val urlBase = supabaseUrl.trimEnd('/')
+        val urlBase = SUPABASE_URL.trimEnd('/')
 
         while (groupActive) {
             val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
@@ -1166,8 +1166,8 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                     val url = java.net.URL("$urlBase/rest/v1/group_ride_members")
                     val conn = url.openConnection() as java.net.HttpURLConnection
                     conn.requestMethod = "POST"
-                    conn.setRequestProperty("apikey", supabaseKey)
-                    conn.setRequestProperty("Authorization", "Bearer $supabaseKey")
+                    conn.setRequestProperty("apikey", SUPABASE_KEY)
+                    conn.setRequestProperty("Authorization", "Bearer $SUPABASE_KEY")
                     conn.setRequestProperty("Content-Type", "application/json")
                     conn.setRequestProperty("Prefer", "resolution=merge-duplicates")
                     conn.doOutput = true
@@ -1190,8 +1190,8 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                     val url = java.net.URL("$urlBase/rest/v1/group_ride_members?room_code=eq.$code&select=*")
                     val conn = url.openConnection() as java.net.HttpURLConnection
                     conn.requestMethod = "GET"
-                    conn.setRequestProperty("apikey", supabaseKey)
-                    conn.setRequestProperty("Authorization", "Bearer $supabaseKey")
+                    conn.setRequestProperty("apikey", SUPABASE_KEY)
+                    conn.setRequestProperty("Authorization", "Bearer $SUPABASE_KEY")
 
                     if (conn.responseCode == 200) {
                         val responseText = conn.inputStream.bufferedReader().use { it.readText() }
@@ -1226,21 +1226,6 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                 Text("Ride with a Friend (Supabase Cloud)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
             }
             Text("Connect with friends in the same room using Supabase.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
-
-            OutlinedTextField(
-                value = supabaseUrl,
-                onValueChange = { supabaseUrl = it; prefs.edit().putString("supabase_url", it).apply() },
-                label = { Text("Supabase Project URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = supabaseKey,
-                onValueChange = { supabaseKey = it; prefs.edit().putString("supabase_key", it).apply() },
-                label = { Text("Supabase Anon Key") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
 
             if (!groupActive) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1295,12 +1280,8 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
 
                         Button(
                             onClick = {
-                                if (supabaseUrl.isBlank() || supabaseKey.isBlank()) {
-                                    android.widget.Toast.makeText(context, "Please enter Supabase URL & Key first", android.widget.Toast.LENGTH_SHORT).show()
-                                } else {
-                                    activeRoomCode = generatedCode
-                                    groupActive = true
-                                }
+                                activeRoomCode = generatedCode
+                                groupActive = true
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -1321,10 +1302,6 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
 
                         Button(
                             onClick = {
-                                if (supabaseUrl.isBlank() || supabaseKey.isBlank()) {
-                                    android.widget.Toast.makeText(context, "Please enter Supabase URL & Key first", android.widget.Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
                                 val code = parseRoomCode(roomCodeInput)
                                 if (code.isNotBlank()) {
                                     activeRoomCode = code
