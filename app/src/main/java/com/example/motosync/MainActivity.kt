@@ -353,8 +353,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     fun finishRide() {
         val ride = recorder.finish() ?: return
         freeRide = false
-        if (ride.distanceM < 20.0) {
-            status = "Ride was too short to save (under 20 m)"
+        if (ride.distanceM < 2.0) {
+            status = "Ride was too short to save (under 2 m)"
             return
         }
         if (!rideStore.add(ride.toSaved())) {

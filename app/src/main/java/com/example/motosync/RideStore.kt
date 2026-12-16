@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -418,6 +419,7 @@ fun SavedRidesSection(
 fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var bgBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var rotationAngle by remember { mutableStateOf(0f) }
     val riderName = remember {
         context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
             .getString("rider_name", "Rider") ?: "Rider"
@@ -428,6 +430,7 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
     ) { bitmap ->
         if (bitmap != null) {
             bgBitmap = bitmap
+            rotationAngle = 0f
             Toast.makeText(context, "Photo captured!", Toast.LENGTH_SHORT).show()
         }
     }
@@ -436,12 +439,10 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            val bmp = runCatching {
-                val stream = context.contentResolver.openInputStream(uri)
-                android.graphics.BitmapFactory.decodeStream(stream)
-            }.getOrNull()
+            val bmp = uriToBitmap(context, uri)
             if (bmp != null) {
                 bgBitmap = bmp
+                rotationAngle = 0f
                 Toast.makeText(context, "Photo loaded from gallery!", Toast.LENGTH_SHORT).show()
             }
         }
@@ -479,21 +480,30 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Take Photo")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Photo")
                     }
                     OutlinedButton(
                         onClick = { galleryLauncher.launch("image/*") },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Upload Gallery")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gallery")
+                    }
+                    OutlinedButton(
+                        onClick = { rotationAngle = (rotationAngle + 90f) % 360f },
+                        modifier = Modifier.weight(1f),
+                        enabled = bgBitmap != null
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Rotate")
                     }
                 }
 
-                val storyBitmap = remember(ride, bgBitmap, riderName) {
-                    generateRideStoryBitmap(ride, bgBitmap, riderName)
+                val storyBitmap = remember(ride, bgBitmap, riderName, rotationAngle) {
+                    generateRideStoryBitmap(ride, bgBitmap, riderName, rotationAngle)
                 }
 
                 Image(
@@ -532,16 +542,56 @@ fun FullscreenRidePreviewDialog(ride: SavedRide, onDismiss: () -> Unit) {
     }
 }
 
-fun generateRideStoryBitmap(ride: SavedRide, bgBitmap: android.graphics.Bitmap?, riderName: String): android.graphics.Bitmap {
+fun uriToBitmap(context: Context, uri: android.net.Uri): android.graphics.Bitmap? {
+    return try {
+        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
+        val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
+        inputStream.close()
+
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")?.fileDescriptor
+        val orientation = if (descriptor != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            val exif = android.media.ExifInterface(descriptor)
+            exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+        } else {
+            android.media.ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        }
+
+        if (!matrix.isIdentity) {
+            android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } else {
+            bitmap
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+fun generateRideStoryBitmap(ride: SavedRide, bgBitmap: android.graphics.Bitmap?, riderName: String, rotationAngle: Float = 0f): android.graphics.Bitmap {
     val width = 1080
     val height = 1920
     val resultBitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
     val canvas = android.graphics.Canvas(resultBitmap)
 
     if (bgBitmap != null) {
-        val src = android.graphics.Rect(0, 0, bgBitmap.width, bgBitmap.height)
+        val matrix = android.graphics.Matrix()
+        if (rotationAngle != 0f) {
+            matrix.postRotate(rotationAngle, bgBitmap.width / 2f, bgBitmap.height / 2f)
+        }
+        val rotatedBmp = if (rotationAngle != 0f) {
+            android.graphics.Bitmap.createBitmap(bgBitmap, 0, 0, bgBitmap.width, bgBitmap.height, matrix, true)
+        } else {
+            bgBitmap
+        }
+        val src = android.graphics.Rect(0, 0, rotatedBmp.width, rotatedBmp.height)
         val dst = android.graphics.Rect(0, 0, width, height)
-        canvas.drawBitmap(bgBitmap, src, dst, null)
+        canvas.drawBitmap(rotatedBmp, src, dst, null)
     } else {
         canvas.drawColor(android.graphics.Color.DKGRAY)
     }
