@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
+import com.google.firebase.firestore.FirebaseFirestore
 import java.util.UUID
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,9 +35,6 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
@@ -198,186 +196,35 @@ fun LoginScreen(initialName: String, onLoginSuccess: (String) -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppScaffold(riderName: String, darkTheme: Boolean, onToggleTheme: () -> Unit, onLogout: () -> Unit) {
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    var currentScreen by remember { mutableStateOf("dashboard") } // "dashboard", "group_ride", "ride_history", "color_picker"
-
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
-    var riderColorHex by remember { mutableStateOf(prefs.getString("rider_color", "#00E5FF") ?: "#00E5FF") }
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet {
-                Spacer(Modifier.height(16.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = MaterialTheme.shapes.extraLarge,
-                        color = Color(android.graphics.Color.parseColor(riderColorHex)),
-                        modifier = Modifier.size(56.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = Color.Black)
-                        }
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
                     }
-                    Text(riderName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("MotoSync Rider", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                    label = { Text("Dashboard HUD") },
-                    selected = currentScreen == "dashboard",
-                    onClick = {
-                        currentScreen = "dashboard"
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                },
+                actions = {
+                    IconButton(onClick = onToggleTheme) {
+                        Icon(
+                            if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "Toggle Theme"
+                        )
+                    }
+                    IconButton(onClick = onLogout) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Log Out")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Group, contentDescription = null) },
-                    label = { Text("Ride with a Friend") },
-                    selected = currentScreen == "group_ride",
-                    onClick = {
-                        currentScreen = "group_ride"
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Timeline, contentDescription = null) },
-                    label = { Text("Recent Ride History") },
-                    selected = currentScreen == "ride_history",
-                    onClick = {
-                        currentScreen = "ride_history"
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Palette, contentDescription = null) },
-                    label = { Text("Custom Rider Color") },
-                    selected = currentScreen == "color_picker",
-                    onClick = {
-                        currentScreen = "color_picker"
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null) },
-                    label = { Text("Log Out") },
-                    selected = false,
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        onLogout()
-                    },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
+            )
         }
-    ) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("MotoSync HUD", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text("Rider: $riderName", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Open Sidebar Menu")
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = onToggleTheme) {
-                            Icon(
-                                if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                contentDescription = "Toggle Theme"
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                )
-            }
-        ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
-                when (currentScreen) {
-                    "group_ride" -> {
-                        val recorder = remember { RideRecorder() }
-                        val rideStore = remember { RideStore(context.applicationContext) }
-                        Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
-                            GroupRideCard(recorder, rideStore.summaries, riderName)
-                        }
-                    }
-                    "ride_history" -> {
-                        val rideStore = remember { RideStore(context.applicationContext) }
-                        Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
-                            SavedRidesSection(
-                                store = rideStore,
-                                onDeleted = {},
-                                onStorageFailure = {}
-                            )
-                        }
-                    }
-                    "color_picker" -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(24.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text("Choose Your Comparison Color", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Text("Select the color that represents you on the rider tracker and comparison meters.", style = MaterialTheme.typography.bodyMedium)
-
-                            val colors = listOf(
-                                "#00E5FF" to "Electric Cyan",
-                                "#00E676" to "Neon Green",
-                                "#29B6F6" to "Electric Blue",
-                                "#FF4081" to "Hot Pink",
-                                "#FF9100" to "Sunset Orange",
-                                "#E040FB" to "Electric Purple"
-                            )
-                            colors.forEach { (hex, name) ->
-                                Button(
-                                    onClick = {
-                                        riderColorHex = hex
-                                        prefs.edit().putString("rider_color", hex).apply()
-                                        Toast.makeText(context, "Color set to $name", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(android.graphics.Color.parseColor(hex)))
-                                ) {
-                                    Text(name, fontWeight = FontWeight.Bold, color = Color.Black)
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        DashboardScreen(Modifier.fillMaxSize())
-                    }
-                }
-            }
-        }
+    ) { padding ->
+        DashboardScreen(Modifier.padding(padding))
     }
 }
 
@@ -1182,7 +1029,16 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             )
         }
 
-
+        // Saved rides section with lite maps
+        SavedRidesSection(
+            store = rideStore,
+            onDeleted = { id ->
+                if (id == null || lastRide?.startedAtMs == id) lastRide = null
+            },
+            onStorageFailure = {
+                Toast.makeText(context, "Could not delete local ride history", Toast.LENGTH_SHORT).show()
+            }
+        )
 
         // Ride with a friend feature (Cloud Room Sync & Invite links)
         GroupRideCard(recorder, rides, riderName)
@@ -1271,9 +1127,6 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 }
 
-private const val SUPABASE_URL = "https://faxdgueytxaeiyvxrxiq.supabase.co"
-private const val SUPABASE_KEY = "sb_publishable_2urakqz08gu2dhTRWP0S-A_Nb0J_rch"
-
 @Composable
 fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, riderName: String) {
     var mode by remember { mutableStateOf("HOST") } // "HOST" or "JOIN"
@@ -1281,16 +1134,13 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
     var activeRoomCode by remember { mutableStateOf<String?>(null) }
     var groupActive by remember { mutableStateOf(false) }
 
-    val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
-    val riderColorHex = prefs.getString("rider_color", "#00E5FF") ?: "#00E5FF"
-
     var friendDistanceM by remember { mutableStateOf(0.0) }
     var friendSpeedKmh by remember { mutableStateOf(0.0) }
     var friendActiveName by remember { mutableStateOf("") }
-    var friendTrack by remember { mutableStateOf<List<LatLon>>(emptyList()) }
 
+    val context = LocalContext.current
     val deviceId = remember {
+        val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
         var id = prefs.getString("device_id", null)
         if (id == null) {
             id = "dev_" + UUID.randomUUID().toString().take(6)
@@ -1299,98 +1149,43 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
         id
     }
 
+    val db = remember { runCatching { FirebaseFirestore.getInstance() }.getOrNull() }
+
     LaunchedEffect(groupActive, activeRoomCode, riderName, deviceId) {
-        if (!groupActive || activeRoomCode == null) return@LaunchedEffect
+        if (!groupActive || activeRoomCode == null || db == null) return@LaunchedEffect
         val code = activeRoomCode!!
-        val urlBase = SUPABASE_URL.trimEnd('/')
+        val roomRef = db.collection("group_rides").document(code)
 
-        while (groupActive) {
-            val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
-            val speed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
-            val myTrack = if (userRecorder.active) userRecorder.track else userRides.lastOrNull()?.track ?: emptyList()
-            val recentTrack = myTrack.takeLast(150)
+        val writeJob = launch {
+            while (groupActive) {
+                val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
+                val speed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
+                roomRef.collection("members").document(deviceId).set(
+                    mapOf(
+                        "name" to riderName,
+                        "distanceM" to dist,
+                        "speedKmh" to speed,
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                )
+                delay(2000)
+            }
+        }
 
-            val trackJson = org.json.JSONArray().apply {
-                recentTrack.forEach { p -> put(org.json.JSONObject().put("lat", p.lat).put("lon", p.lon)) }
-            }.toString()
-
-            withContext(Dispatchers.IO) {
-                // 1. Upsert telemetry & track to Supabase
-                runCatching {
-                    val url = java.net.URL("$urlBase/rest/v1/group_ride_members")
-                    val conn = url.openConnection() as java.net.HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("apikey", SUPABASE_KEY)
-                    conn.setRequestProperty("Authorization", "Bearer $SUPABASE_KEY")
-                    conn.setRequestProperty("Content-Type", "application/json")
-                    conn.setRequestProperty("Prefer", "resolution=merge-duplicates")
-                    conn.doOutput = true
-
-                    val json = org.json.JSONObject()
-                        .put("room_code", code)
-                        .put("device_id", deviceId)
-                        .put("name", riderName)
-                        .put("distance_m", dist)
-                        .put("speed_kmh", speed)
-                        .put("track_json", trackJson)
-                        .put("updated_at", System.currentTimeMillis())
-                        .toString()
-
-                    conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                    conn.responseCode
-                }
-
-                // 2. Fetch room members from Supabase
-                runCatching {
-                    val url = java.net.URL("$urlBase/rest/v1/group_ride_members?room_code=eq.$code&select=*")
-                    val conn = url.openConnection() as java.net.HttpURLConnection
-                    conn.requestMethod = "GET"
-                    conn.setRequestProperty("apikey", SUPABASE_KEY)
-                    conn.setRequestProperty("Authorization", "Bearer $SUPABASE_KEY")
-
-                    if (conn.responseCode == 200) {
-                        val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                        val jsonArray = org.json.JSONArray(responseText)
-                        var foundFriend = false
-                        for (i in 0 until jsonArray.length()) {
-                            val obj = jsonArray.getJSONObject(i)
-                            val devId = obj.optString("device_id")
-                            if (devId != deviceId) {
-                                val name = obj.optString("name", "Friend")
-                                val dist = obj.optDouble("distance_m", 0.0)
-                                val speed = obj.optDouble("speed_kmh", 0.0)
-                                val tStr = obj.optString("track_json", "[]")
-                                val fTrack = mutableListOf<LatLon>()
-                                try {
-                                    val tArr = org.json.JSONArray(tStr)
-                                    for (j in 0 until tArr.length()) {
-                                        val pt = tArr.getJSONObject(j)
-                                        fTrack.add(LatLon(pt.getDouble("lat"), pt.getDouble("lon")))
-                                    }
-                                } catch (e: Exception) {}
-
-                                foundFriend = true
-                                withContext(Dispatchers.Main) {
-                                    friendActiveName = name
-                                    friendDistanceM = dist
-                                    friendSpeedKmh = speed
-                                    friendTrack = fTrack
-                                }
-                            }
-                        }
-                        if (!foundFriend) {
-                            withContext(Dispatchers.Main) {
-                                friendActiveName = ""
-                                friendDistanceM = 0.0
-                                friendSpeedKmh = 0.0
-                                friendTrack = emptyList()
-                            }
-                        }
-                    }
+        val subscription = roomRef.collection("members").addSnapshotListener { snapshot, _ ->
+            snapshot?.documents?.forEach { doc ->
+                if (doc.id != deviceId) {
+                    friendActiveName = doc.getString("name") ?: "Friend"
+                    friendDistanceM = doc.getDouble("distanceM") ?: 0.0
+                    friendSpeedKmh = doc.getDouble("speedKmh") ?: 0.0
                 }
             }
+        }
 
-            delay(2500)
+        try {
+            writeJob.join()
+        } finally {
+            subscription.remove()
         }
     }
 
@@ -1404,9 +1199,9 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-                Text("Ride with a Friend (Supabase Cloud)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                Text("Ride with a Friend (Cloud Room)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
             }
-            Text("Connect with friends in the same room using Supabase.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            Text("Create a room or join a friend via room code or invite link.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
 
             if (!groupActive) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1450,9 +1245,9 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                             ) {
                                 Text(generatedCode, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
                                 OutlinedButton(onClick = {
-                                    val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MotoSync Invite", inviteLink))
-                                    android.widget.Toast.makeText(ctx, "Invite link copied!", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, "Invite link copied!", android.widget.Toast.LENGTH_SHORT).show()
                                 }) {
                                     Text("Copy Link")
                                 }
