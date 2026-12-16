@@ -1281,13 +1281,16 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
     var activeRoomCode by remember { mutableStateOf<String?>(null) }
     var groupActive by remember { mutableStateOf(false) }
 
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE) }
+    val riderColorHex = prefs.getString("rider_color", "#00E5FF") ?: "#00E5FF"
+
     var friendDistanceM by remember { mutableStateOf(0.0) }
     var friendSpeedKmh by remember { mutableStateOf(0.0) }
     var friendActiveName by remember { mutableStateOf("") }
+    var friendTrack by remember { mutableStateOf<List<LatLon>>(emptyList()) }
 
-    val context = LocalContext.current
     val deviceId = remember {
-        val prefs = context.getSharedPreferences("motosync_prefs", Context.MODE_PRIVATE)
         var id = prefs.getString("device_id", null)
         if (id == null) {
             id = "dev_" + UUID.randomUUID().toString().take(6)
@@ -1304,9 +1307,15 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
         while (groupActive) {
             val dist = if (userRecorder.active) userRecorder.distanceM else userRides.lastOrNull()?.distanceM ?: 0.0
             val speed = if (userRecorder.active) userRecorder.currentSpeedKmh else userRides.lastOrNull()?.avgSpeedKmh ?: 0.0
+            val myTrack = if (userRecorder.active) userRecorder.track else userRides.lastOrNull()?.track ?: emptyList()
+            val recentTrack = myTrack.takeLast(150)
+
+            val trackJson = org.json.JSONArray().apply {
+                recentTrack.forEach { p -> put(org.json.JSONObject().put("lat", p.lat).put("lon", p.lon)) }
+            }.toString()
 
             withContext(Dispatchers.IO) {
-                // 1. Upsert telemetry to Supabase
+                // 1. Upsert telemetry & track to Supabase
                 runCatching {
                     val url = java.net.URL("$urlBase/rest/v1/group_ride_members")
                     val conn = url.openConnection() as java.net.HttpURLConnection
@@ -1323,6 +1332,7 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                         .put("name", riderName)
                         .put("distance_m", dist)
                         .put("speed_kmh", speed)
+                        .put("track_json", trackJson)
                         .put("updated_at", System.currentTimeMillis())
                         .toString()
 
@@ -1349,11 +1359,22 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                                 val name = obj.optString("name", "Friend")
                                 val dist = obj.optDouble("distance_m", 0.0)
                                 val speed = obj.optDouble("speed_kmh", 0.0)
+                                val tStr = obj.optString("track_json", "[]")
+                                val fTrack = mutableListOf<LatLon>()
+                                try {
+                                    val tArr = org.json.JSONArray(tStr)
+                                    for (j in 0 until tArr.length()) {
+                                        val pt = tArr.getJSONObject(j)
+                                        fTrack.add(LatLon(pt.getDouble("lat"), pt.getDouble("lon")))
+                                    }
+                                } catch (e: Exception) {}
+
                                 foundFriend = true
                                 withContext(Dispatchers.Main) {
                                     friendActiveName = name
                                     friendDistanceM = dist
                                     friendSpeedKmh = speed
+                                    friendTrack = fTrack
                                 }
                             }
                         }
@@ -1362,6 +1383,7 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                                 friendActiveName = ""
                                 friendDistanceM = 0.0
                                 friendSpeedKmh = 0.0
+                                friendTrack = emptyList()
                             }
                         }
                     }
@@ -1428,9 +1450,9 @@ fun GroupRideCard(userRecorder: RideRecorder, userRides: List<RideSummary>, ride
                             ) {
                                 Text(generatedCode, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
                                 OutlinedButton(onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MotoSync Invite", inviteLink))
-                                    android.widget.Toast.makeText(context, "Invite link copied!", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(ctx, "Invite link copied!", android.widget.Toast.LENGTH_SHORT).show()
                                 }) {
                                     Text("Copy Link")
                                 }
