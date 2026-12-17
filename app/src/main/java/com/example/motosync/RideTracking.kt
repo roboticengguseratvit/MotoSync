@@ -113,7 +113,7 @@ class RideRecorder {
 
         val v = d / (dtMs / 1000.0)        // metres per second
         if (v <= 70.0) {
-            if (_track.isEmpty() || haversine(_track.last(), pos) > 1.0) {
+            if (_track.isEmpty() || haversine(_track.last(), pos) > 0.3) {
                 _track.add(pos)
             }
         }
